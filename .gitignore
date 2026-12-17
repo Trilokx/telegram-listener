@@ -1,0 +1,91 @@
+# Environment / secrets (only safe .env.example templates are tracked)
+.env
+.env.*
+.env.bak*
+*.env.*
+**/.env
+**/.env.*
+**/.env.bak*
+!.env.example
+!**/.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+venv/
+.venv/
+ENV/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Database
+*.db
+*.db.*
+*.db-bak*
+*.db.backup*
+*.db.wal
+*.db-wal
+*.db-shm
+*.wal
+*.shm
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.dump
+*.sql.gz
+db/*.db*
+db/*.wal
+db/*.shm
+db/*.bak*
+db/backups/
+backups/
+
+# Sessions & secrets
+*.session*
+sessions/
+telegram_session/
+
+# Gateway runtime config & session state (never commit real routing/secrets;
+# copy config.example.json to config.json locally or start with an empty file)
+services/gateway/data/config.json
+services/gateway/data/sessions/
+services/gateway/data/*.bak
+services/gateway/data/*.bak.*
+services/gateway/data/config.json.*
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+logs/
+*.log
+
+# Local compose overrides
+docker-compose.override.yml

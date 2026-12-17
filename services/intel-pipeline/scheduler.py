@@ -1,0 +1,446 @@
+"""intel-pipeline scheduler and authenticated REST API.
+
+Runs ingest + dedup/classify + briefings and the retention cleanup job on a
+schedule, and exposes a small FastAPI for MCP clients and operators.
+
+Ports: 8005 (bound to 127.0.0.1 by docker-compose).
+
+Endpoints:
+  GET  /health                 public liveness
+  GET  /health/ready           public readiness (503 when the DB is unavailable)
+  POST /ingest                 authenticated webhook sink
+  GET  /stats                  authenticated status report
+  GET  /signals                authenticated ranked items (filter by group)
+  GET  /stories                authenticated story timeline
+  POST /feedback               authenticated feedback vote
+  GET  /briefing/{group}       authenticated briefing preview
+  POST /run/{step}             authenticated manual trigger (ingest|classify|
+                               morning|evening|alert|cleanup)
+
+Schedules (overridable via env):
+    INTEL_POLL_MINUTES       =  5   # pull new messages from gateway
+    INTEL_SCORE_HOURS_UTC    = 6,18 # scoring, at most twice daily
+    INTEL_MORNING_HOUR_UTC   =  6   # morning briefing hour
+    INTEL_EVENING_HOUR_UTC   = 18   # evening briefing hour
+    INTEL_ALERT_MINUTES      = 15   # HIGH-confidence alert scan
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import secrets
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from typing import Literal, Optional
+
+import uvicorn
+from apscheduler.schedulers.background import BackgroundScheduler
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+import briefing
+import durable
+import ingest
+import processor
+import retention
+from runtime_config import validate_runtime_env
+from schema import migrate
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+log = logging.getLogger("intel-pipeline")
+
+POLL_MIN = int(os.getenv("INTEL_POLL_MINUTES", "5"))
+SCORE_HOURS = tuple(
+    dict.fromkeys(
+        int(value.strip())
+        for value in os.getenv("INTEL_SCORE_HOURS_UTC", "6,18").split(",")
+        if value.strip()
+    )
+)
+if not SCORE_HOURS or len(SCORE_HOURS) > 2 or any(hour < 0 or hour > 23 for hour in SCORE_HOURS):
+    raise ValueError("INTEL_SCORE_HOURS_UTC must contain one or two UTC hours")
+MORNING_HOUR = int(os.getenv("INTEL_MORNING_HOUR_UTC", "6"))
+EVENING_HOUR = int(os.getenv("INTEL_EVENING_HOUR_UTC", "18"))
+ALERT_MIN = int(os.getenv("INTEL_ALERT_MINUTES", "15"))
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    validate_runtime_env()
+    yield
+
+
+app = FastAPI(title="intel-pipeline", version="1.0.0", lifespan=lifespan)
+
+
+# ─── Authentication ─────────────────────────────────────────────────────────
+
+def _configured_api_token() -> str:
+    return os.getenv("INTEL_API_TOKEN", "").strip()
+
+
+def require_auth(
+    authorization: Optional[str] = Header(None),
+    x_webhook_token: Optional[str] = Header(None, alias="X-Webhook-Token"),
+) -> None:
+    """Fail-closed token auth; accepts Bearer or X-Webhook-Token."""
+    configured = _configured_api_token()
+    if not configured:
+        raise HTTPException(status_code=503, detail="API authentication is not configured")
+    supplied = ""
+    if x_webhook_token:
+        supplied = x_webhook_token.strip()
+    elif authorization and authorization.lower().startswith("bearer "):
+        supplied = authorization.split(" ", 1)[1].strip()
+    if not supplied or not secrets.compare_digest(supplied, configured):
+        raise HTTPException(status_code=401, detail="Invalid or missing API token")
+
+
+# ─── Models ─────────────────────────────────────────────────────────────────
+
+class IngestPayload(BaseModel):
+    channel_id: int
+    channel_name: Optional[str] = None
+    message_id: Optional[int] = None
+    text: Optional[str] = None
+    image_b64: Optional[str] = None
+    timestamp: Optional[str] = None
+    is_edit: Optional[bool] = False
+
+
+class FeedbackPayload(BaseModel):
+    msg_id: Optional[int] = None
+    story_id: Optional[int] = None
+    vote: Literal["up", "down"]
+
+
+# ─── Webhook ingest ─────────────────────────────────────────────────────────
+
+@app.post("/ingest", dependencies=[Depends(require_auth)])
+def ingest_webhook(payload: IngestPayload):
+    """Webhook sink for gateway fan-out — stores raw message in DuckDB as pending."""
+    if not payload.text or len(payload.text) < 20:
+        return {"status": "skipped", "reason": "text too short"}
+
+    config = ingest.load_config()
+    info = ingest.resolve_channel_info(config, payload.channel_id)
+    if not processor.should_process_message(
+        payload.text, str(payload.channel_id), info.get("filter", {}) or {}
+    ):
+        return {"status": "skipped", "reason": "filtered"}
+
+    source_id = str(payload.channel_id)
+    message_hash = (
+        str(payload.message_id)
+        if payload.message_id is not None
+        else hashlib.sha256(payload.text.encode()).hexdigest()[:16]
+    )
+    conn = briefing.get_db()
+    try:
+        duplicate = conn.execute(
+            "SELECT 1 FROM messages WHERE source_id = ? AND message_hash = ?",
+            (source_id, message_hash),
+        ).fetchone()
+        if duplicate:
+            return {"status": "skipped", "reason": "duplicate"}
+        conn.execute(
+            """INSERT INTO messages
+               (source_id, source_name, group_name, type, raw_text, message_hash)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (
+                source_id,
+                payload.channel_name or f"channel_{payload.channel_id}",
+                info["group_name"],
+                info["type"],
+                payload.text[:2000],
+                message_hash,
+            ),
+        )
+        conn.commit()
+    except Exception as exc:
+        log.warning("Webhook ingest failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Failed to store message")
+    finally:
+        conn.close()
+    return {"status": "stored"}
+
+
+# ─── Health ─────────────────────────────────────────────────────────────────
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "schedules": {
+        "poll_minutes": POLL_MIN,
+        "score_hours_utc": SCORE_HOURS,
+        "alert_minutes": ALERT_MIN,
+        "morning_hour_utc": MORNING_HOUR,
+        "evening_hour_utc": EVENING_HOUR,
+    }}
+
+
+@app.get("/health/ready")
+def health_ready():
+    conn = None
+    try:
+        conn = briefing.get_db()
+        conn.execute("SELECT 1").fetchone()
+        return {"status": "ready"}
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "not_ready"})
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+# ─── Read APIs ──────────────────────────────────────────────────────────────
+
+@app.get("/stats", dependencies=[Depends(require_auth)])
+def stats():
+    return briefing.status_report()
+
+
+@app.get("/signals", dependencies=[Depends(require_auth)])
+def signals(group: str | None = None, confidence: str | None = None,
+            min_signal: int = 0, since_hours: int = 24, limit: int = 50):
+    """Return scored story leads ranked with learned source weights."""
+    if min_signal < 0 or min_signal > 100:
+        raise HTTPException(422, "min_signal must be between 0 and 100")
+    since_hours = max(1, min(int(since_hours), 24 * 365))
+    limit = max(1, min(int(limit), 500))
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=since_hours)
+    conn = briefing.get_db()
+    try:
+        q = """
+            SELECT m.id, se.story_id, m.source_id, m.source_name, m.group_name, m.type,
+                   m.raw_text, m.hype, m.facts, m.signal,
+                   m.signal * COALESCE(sw.weight, 1.0) AS weighted_signal,
+                   m.llm_verdict, m.llm_confidence, m.llm_tags,
+                   m.received_at::VARCHAR AS received_at
+            FROM messages m
+            JOIN story_events se ON se.msg_id = m.id
+            LEFT JOIN source_weights sw ON sw.source_id = m.source_id
+            WHERE m.processed = TRUE AND m.signal IS NOT NULL
+              AND m.signal >= ?
+              AND m.received_at > ?
+        """
+        params: list = [int(min_signal), cutoff]
+        if group:
+            q += " AND m.group_name = ?"
+            params.append(group)
+        if confidence:
+            q += " AND m.llm_confidence = ?"
+            params.append(confidence.upper())
+        q += " ORDER BY weighted_signal DESC, m.received_at DESC LIMIT ?"
+        params.append(limit)
+        rows = conn.execute(q, params).fetchall()
+    finally:
+        conn.close()
+    cols = ["id", "story_id", "source_id", "source_name", "group_name", "type",
+            "raw_text", "hype", "facts", "signal", "weighted_signal", "llm_verdict",
+            "llm_confidence", "llm_tags", "received_at"]
+    return {"count": len(rows), "signals": [dict(zip(cols, row)) for row in rows]}
+
+
+@app.get("/stories", dependencies=[Depends(require_auth)])
+def stories(since: datetime, limit: int = 100):
+    """Return stories and their coverage/update timeline since an ISO timestamp."""
+    conn = briefing.get_db()
+    try:
+        story_rows = conn.execute(
+            """
+            SELECT id, key, first_seen::VARCHAR, last_seen::VARCHAR, n_coverage
+            FROM stories WHERE last_seen >= ? ORDER BY last_seen DESC LIMIT ?
+            """,
+            (since, min(max(int(limit), 1), 500)),
+        ).fetchall()
+        result = []
+        for story_id, key, first_seen, last_seen, n_coverage in story_rows:
+            events = conn.execute(
+                """
+                SELECT se.msg_id, se.kind, m.source_id, m.source_name,
+                       m.received_at::VARCHAR
+                FROM story_events se JOIN messages m ON m.id = se.msg_id
+                WHERE se.story_id = ? ORDER BY m.received_at
+                """,
+                (story_id,),
+            ).fetchall()
+            result.append({
+                "id": story_id,
+                "key": key,
+                "first_seen": first_seen,
+                "last_seen": last_seen,
+                "n_coverage": n_coverage,
+                "events": [
+                    dict(zip(("msg_id", "kind", "source_id", "source_name", "received_at"), event))
+                    for event in events
+                ],
+            })
+    finally:
+        conn.close()
+    return {"count": len(result), "stories": result}
+
+
+@app.post("/feedback", dependencies=[Depends(require_auth)])
+def submit_feedback(payload: FeedbackPayload):
+    """Record a vote and adjust the originating source's ranking weight."""
+    if payload.msg_id is None and payload.story_id is None:
+        raise HTTPException(422, "msg_id or story_id is required")
+    conn = briefing.get_db()
+    try:
+        if payload.msg_id is not None:
+            row = conn.execute(
+                """
+                SELECT m.source_id, se.story_id FROM messages m
+                LEFT JOIN story_events se ON se.msg_id = m.id WHERE m.id = ?
+                """,
+                (payload.msg_id,),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """
+                SELECT m.source_id, se.story_id FROM story_events se
+                JOIN messages m ON m.id = se.msg_id
+                WHERE se.story_id = ? ORDER BY CASE se.kind WHEN 'new' THEN 0 ELSE 1 END,
+                    m.received_at LIMIT 1
+                """,
+                (payload.story_id,),
+            ).fetchone()
+        if not row:
+            raise HTTPException(404, "message or story not found")
+        source_id, story_id = row
+        if payload.story_id is not None and story_id != payload.story_id:
+            raise HTTPException(422, "msg_id does not belong to story_id")
+        current = conn.execute(
+            "SELECT weight FROM source_weights WHERE source_id = ?", (source_id,)
+        ).fetchone()
+        weight = processor.adjusted_source_weight(current[0] if current else 1.0, payload.vote)
+        conn.execute(
+            "INSERT INTO feedback (msg_id, story_id, vote) VALUES (?, ?, ?)",
+            (payload.msg_id, story_id, payload.vote),
+        )
+        conn.execute(
+            """
+            INSERT INTO source_weights (source_id, weight, updated_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT (source_id) DO UPDATE SET weight = EXCLUDED.weight,
+                updated_at = now()
+            """,
+            (source_id, weight),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"msg_id": payload.msg_id, "story_id": story_id, "vote": payload.vote,
+            "source_id": source_id, "source_weight": weight}
+
+
+@app.get("/briefing/{group}", dependencies=[Depends(require_auth)])
+def briefing_for(group: str, hours: int = 2):
+    text = briefing.generate_group_briefing(group, hours=hours)
+    return {"group": group, "hours": hours, "briefing": text}
+
+
+@app.post("/run/{step}", dependencies=[Depends(require_auth)])
+def run_step(step: str):
+    """Trigger a step manually: ingest | classify | morning | evening | alert | cleanup."""
+    match step:
+        case "ingest":
+            n = ingest.run_ingest()
+            return {"step": step, "stored": n}
+        case "classify":
+            conn = briefing.get_db()
+            try:
+                run_id = durable.run_pipeline(conn)
+            finally:
+                conn.close()
+            return {"step": step, "run_id": run_id}
+        case "morning":
+            sent = briefing.run_morning_briefing()
+            return {"step": step, "status": "sent" if sent else "not_sent"}
+        case "evening":
+            sent = briefing.run_evening_briefing()
+            return {"step": step, "status": "sent" if sent else "not_sent"}
+        case "alert":
+            n = briefing.send_high_confidence_alert()
+            return {"step": step, "alerts": n}
+        case "cleanup":
+            return {"step": step, "cleanup": retention.run_cleanup()}
+    raise HTTPException(status_code=404, detail=f"unknown step: {step}")
+
+
+# ─── Scheduler ──────────────────────────────────────────────────────────────
+
+def _safe(fn, label):
+    def wrapped():
+        try:
+            fn()
+        except Exception as exc:
+            log.exception("%s failed: %s", label, exc)
+    return wrapped
+
+
+def _run_classify() -> str:
+    conn = briefing.get_db()
+    try:
+        return durable.run_pipeline(conn)
+    finally:
+        conn.close()
+
+
+def start_scheduler():
+    sched = BackgroundScheduler(timezone="UTC")
+    sched.add_job(_safe(lambda: ingest.run_ingest(), "ingest"),
+                  trigger="interval", minutes=POLL_MIN, id="ingest")
+    sched.add_job(_safe(_run_classify, "classify"),
+                  trigger="cron", hour=",".join(str(hour) for hour in SCORE_HOURS),
+                  minute=0, id="classify")
+    sched.add_job(_safe(lambda: briefing.send_high_confidence_alert(), "alert"),
+                  trigger="interval", minutes=ALERT_MIN, id="alert")
+    sched.add_job(_safe(briefing.run_morning_briefing, "morning"),
+                  trigger="cron", hour=MORNING_HOUR, minute=0, id="morning")
+    sched.add_job(_safe(briefing.run_evening_briefing, "evening"),
+                  trigger="cron", hour=EVENING_HOUR, minute=0, id="evening")
+    cleanup_hour = retention.load_retention_config().get("cleanup_hour_utc", 3)
+    sched.add_job(_safe(retention.run_cleanup, "cleanup"),
+                  trigger="cron", hour=int(cleanup_hour), minute=15, id="cleanup")
+    sched.start()
+    log.info(
+        "scheduler started: poll=%dm score=%s UTC alert=%dm morning=%02d:00 evening=%02d:00 cleanup=%02d:15 UTC",
+        POLL_MIN, SCORE_HOURS, ALERT_MIN, MORNING_HOUR, EVENING_HOUR, int(cleanup_hour),
+    )
+    return sched
+
+
+def init_db():
+    """Idempotent schema init."""
+    conn = briefing.get_db()
+    try:
+        migrate(conn)
+    finally:
+        conn.close()
+    log.info("db schema initialised")
+
+
+def startup():
+    """Validate configuration, initialise storage, register channels, schedule jobs."""
+    validate_runtime_env()
+    init_db()
+    ingest.register_channels_from_listener()
+    return start_scheduler()
+
+
+def main():
+    startup()
+    uvicorn.run(app, host="0.0.0.0", port=8005, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

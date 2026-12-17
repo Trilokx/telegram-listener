@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "telegram-intel": {
+      "command": "/ABSOLUTE/PATH/TO/telegram-listener/services/intel-mcp/.venv/bin/python",
+      "args": ["-m", "app.main"],
+      "cwd": "/ABSOLUTE/PATH/TO/telegram-listener/services/intel-mcp",
+      "env": {
+        "GATEWAY_URL": "http://localhost:8003",
+        "INTEL_PIPELINE_URL": "http://localhost:8005",
+        "GATEWAY_API_TOKEN": "${GATEWAY_API_TOKEN}",
+        "INTEL_API_TOKEN": "${INTEL_API_TOKEN}",
+        "ANTHROPIC_API_KEY": "${ANTHROPIC_API_KEY}",
+        "INTEL_MCP_SUGGEST_MODEL": "claude-haiku-4-5-20251001",
+        "TELEGRAM_INTEL_ROOT": "/ABSOLUTE/PATH/TO/telegram-listener"
+      }
+    }
+  }
+}
