@@ -1,0 +1,110 @@
+# Telegram Listener & Intelligence Stack — single compose file.
+#
+# Start:   docker compose up -d --build
+# Stop:    docker compose down
+# Logs:    docker compose logs -f gateway intel-pipeline
+#
+# Security defaults:
+#   - Host ports are published on 127.0.0.1 only (no direct LAN/public access).
+#   - Every sensitive API requires a fail-closed bearer token (GATEWAY_API_TOKEN
+#     and INTEL_API_TOKEN). Generate both with `openssl rand -hex 32`.
+#   - Compose interpolates values from the root `.env` but does NOT inject the
+#     whole file into each container; each service receives only the variables
+#     it needs below (least privilege).
+#   - Containers run non-root, read-only, with all capabilities dropped and
+#     no-new-privileges. The host UID/GID used for bind-mounted data comes from
+#     HOST_UID / HOST_GID (default 1000:1000); run `chown -R` on ./db and
+#     ./services/gateway/data if your host user differs.
+#   - Gateway healthcheck uses /health/ready, which fails (503) while Telegram
+#     is disconnected so orchestrators and `depends_on` see real readiness.
+
+services:
+  # ──────────────────────────────────────────────────────────────────
+  # Telegram gateway: one user session, monitored channels, HTTP fan-out.
+  # ──────────────────────────────────────────────────────────────────
+  gateway:
+    build: ./services/gateway
+    container_name: telegram-listener-gateway
+    restart: unless-stopped
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8003:8003"
+    environment:
+      TELEGRAM_API_ID: ${TELEGRAM_API_ID}
+      TELEGRAM_API_HASH: ${TELEGRAM_API_HASH}
+      TELEGRAM_PHONE: ${TELEGRAM_PHONE:-}
+      TELEGRAM_SESSION_NAME: ${TELEGRAM_SESSION_NAME:-telegram_listener}
+      POLL_INTERVAL_MINUTES: ${POLL_INTERVAL_MINUTES:-10}
+      POLL_LOOKBACK: ${POLL_LOOKBACK:-30}
+      GATEWAY_MAX_MEDIA_BYTES: ${GATEWAY_MAX_MEDIA_BYTES:-5242880}
+      # Fail-closed authentication for the gateway REST API.
+      GATEWAY_API_TOKEN: ${GATEWAY_API_TOKEN}
+      # Used only to resolve ${INTEL_API_TOKEN} in subscriber header placeholders.
+      INTEL_API_TOKEN: ${INTEL_API_TOKEN}
+      CONFIG_PATH: /app/data/config.json
+      SESSION_DIR: /app/data/sessions
+    volumes:
+      - ./services/gateway/data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8003/health/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ──────────────────────────────────────────────────────────────────
+  # Intel pipeline: polling ingest, dedup/stories, LLM scoring, briefings,
+  # retention cleanup and authenticated REST API for intel-mcp.
+  # ──────────────────────────────────────────────────────────────────
+  intel-pipeline:
+    build: ./services/intel-pipeline
+    container_name: telegram-intel-pipeline
+    restart: unless-stopped
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8005:8005"
+    environment:
+      GATEWAY_URL: http://gateway:8003
+      GATEWAY_API_TOKEN: ${GATEWAY_API_TOKEN}
+      INTEL_API_TOKEN: ${INTEL_API_TOKEN}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      OPENROUTER_JEV_MODEL: ${OPENROUTER_JEV_MODEL}
+      # Ask OpenRouter providers to deny data collection (allow/deny/empty).
+      OPENROUTER_DATA_COLLECTION: ${OPENROUTER_DATA_COLLECTION:-deny}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_BRIEFING_CHAT_ID: ${TELEGRAM_BRIEFING_CHAT_ID:-}
+      INTEL_POLL_MINUTES: ${INTEL_POLL_MINUTES:-5}
+      INTEL_SCORE_HOURS_UTC: ${INTEL_SCORE_HOURS_UTC:-6,18}
+      INTEL_MORNING_HOUR_UTC: ${INTEL_MORNING_HOUR_UTC:-6}
+      INTEL_EVENING_HOUR_UTC: ${INTEL_EVENING_HOUR_UTC:-18}
+      INTEL_ALERT_MINUTES: ${INTEL_ALERT_MINUTES:-15}
+      LLM_DAILY_BUDGET_USD: ${LLM_DAILY_BUDGET_USD:-0.05}
+      LLM_SCORE_STOP_USD: ${LLM_SCORE_STOP_USD:-0.045}
+      INTEL_DEDUP_LLM_HOURS: ${INTEL_DEDUP_LLM_HOURS:-48}
+      LLM_RESPONSE_MAX_CHARS: ${LLM_RESPONSE_MAX_CHARS:-8000}
+      CONFIG_PATH: /app/config/groups.yaml
+      DB_PATH: /app/db/intelligence.db
+    volumes:
+      - ./db:/app/db
+      - ./config:/app/config:ro
+    depends_on:
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8005/health/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

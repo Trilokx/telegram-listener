@@ -1,0 +1,62 @@
+# Telegram listener — grouping, filters, schedule and retention
+#
+# This file is the single source for:
+#   - how monitored channels map to groups/types/filters
+#   - defaults for gateway channels not listed explicitly
+#   - which groups are included in briefings
+#   - retention and cleanup scheduling for the intelligence database
+#
+# Gateway routing topology (which channels are monitored and which webhook
+# subscribers receive them) lives in the gateway runtime config.json and is
+# managed through the authenticated gateway REST API. No real channel IDs,
+# chat IDs or secrets belong in this repository; add your own channel mappings
+# below after configuring the gateway.
+#
+# Supported per-channel filter keys:
+#   keywords_banned: list of case-insensitive substrings to drop
+#   keywords_required: list of case-insensitive substrings (at least one)
+#   min_length: minimum message length
+#   llm_enabled: set false to keep a channel's text out of LLM calls
+# Group-level `llm_enabled: false` disables LLM calls for all its channels.
+
+defaults:
+  group: general
+  type: news
+  filter:
+    keywords_banned: []
+    keywords_required: []
+    llm_enabled: true
+
+groups:
+  general:
+    description: "General news, announcements and updates"
+    channels: []
+  research:
+    description: "Research, analysis and reference material"
+    channels: []
+
+schedule:
+  morning_briefing:
+    groups:
+      - general
+      - research
+
+# Retention is the single configuration source for the daily cleanup job
+# (see services/intel-pipeline/retention.py and docs/DATA.md).
+retention:
+  # Default age for messages in groups without an explicit override.
+  messages_days: 14
+  message_days_by_group:
+    general: 7
+    research: 30
+  stories_days: 30
+  story_events_days: 30
+  llm_usage_days: 30
+  # Full cached LLM responses are only needed briefly for idempotent replay;
+  # after this many hours only token/cost metadata is retained.
+  llm_response_text_hours: 24
+  dedup_log_days: 30
+  runs_days: 30
+  message_steps_days: 30
+  feedback_days: 14
+  cleanup_hour_utc: 3
