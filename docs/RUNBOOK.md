@@ -35,14 +35,18 @@ sudo chown -R "${HOST_UID:-1000}:${HOST_GID:-1000}" db services/gateway/data
    `INTEL_API_TOKEN` are set in `.env`.
 2. Start the stack (the gateway remains `disconnected` until authorized; the
    supervisor retries with backoff and exposes readiness as 503).
-3. Request a code (authenticated):
+3. Load `.env` into the shell and request a code (authenticated):
 
 ```bash
+set -a && . ./.env && set +a
 curl -s -X POST http://127.0.0.1:8003/setup/request-code \
   -H "Authorization: Bearer $GATEWAY_API_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"phone": "+<international-number>"}'
+  -d "{\"phone\": \"$TELEGRAM_PHONE\"}"
 ```
+
+Set `TELEGRAM_PHONE` in `.env` to your phone number in full country-code
+format, or pass a `phone` field in the request body.
 
 4. Verify the code returned by Telegram:
 
@@ -159,8 +163,7 @@ the full checklist: rotate OpenRouter, gateway/pipeline tokens, Telegram bot
 token, Telegram API credentials/session and optional Anthropic key; update
 `.env` and MCP client configs; recreate containers; review provider usage and
 sessions; run the secret scan. If a credential was ever present in git history,
-rotate it and scrub that history separately — this repository's commits do not
-rewrite history.
+rotate it and scrub that history separately.
 
 ## CI and local verification
 

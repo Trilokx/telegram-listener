@@ -11,14 +11,14 @@ authenticated REST API.
 
 ## Reliability
 
-- A single connection supervisor owns connect/reconnect. At startup and after
-  any disconnect it retries with exponential backoff (2s base, capped at
+- A single connection supervisor owns connect and reconnect. At startup and
+  after any disconnect it retries with exponential backoff (2s base, capped at
   300s).
 - A watchdog checks the Telethon connection and listener task every 30 seconds,
   sets `connected=False` on loss and triggers a clean reconnect.
 - Listener and polling tasks start at most once per live client; re-login via
   setup disconnects the old client and cancels old tasks before reconnecting,
-  so duplicate handlers/tasks are not registered.
+  so duplicate handlers and tasks are not registered.
 - `GET /health` is liveness; `GET /health/ready` returns 503 while Telegram is
   disconnected and 200 only when connected. Dockerfile and Compose healthchecks
   use `/health/ready`.
@@ -39,7 +39,7 @@ authenticated with `GATEWAY_API_TOKEN`:
 
 ## Endpoints
 
-| Method & path | Auth | Purpose |
+| Method and path | Auth | Purpose |
 |---|---|---|
 | `GET /health` | public | Liveness: `{"status", "connected"}` |
 | `GET /health/ready` | public | 200 when connected; 503 otherwise |
@@ -55,7 +55,7 @@ authenticated with `GATEWAY_API_TOKEN`:
 | `POST /setup/request-code` | required | Step 1 of one-time login |
 | `POST /setup/verify-code` | required | Step 2 of one-time login; reconnects once |
 
-Error responses are generic (no internal details or secrets).
+Error responses are generic and contain no internal details or secrets.
 
 ## Config persistence and placeholders
 
@@ -70,14 +70,14 @@ and ignored by git; `data/config.example.json` is empty. Header values can use
 At load time placeholders are resolved from the gateway environment into an
 in-memory runtime view. Mutations update a separate raw model, persist it
 atomically (temp file in the same directory, `fsync`, `os.replace`) and then
-refresh the runtime view — resolved secrets are never written back to disk.
+refresh the runtime view, so resolved secrets are never written back to disk.
 `GET /subscribers` never returns stored or resolved headers.
 
 ## Environment
 
 | Variable | Required | Default | Notes |
 |---|---|---|---|
-| `TELEGRAM_API_ID` | yes | — | Positive integer from https://my.telegram.org |
+| `TELEGRAM_API_ID` | yes | — | Positive integer from <https://my.telegram.org> |
 | `TELEGRAM_API_HASH` | yes | — | API hash |
 | `TELEGRAM_PHONE` | no | empty | Default phone for setup endpoints |
 | `TELEGRAM_SESSION_NAME` | no | `telegram_listener` | Session filename under `SESSION_DIR` |
@@ -89,15 +89,16 @@ refresh the runtime view — resolved secrets are never written back to disk.
 | `CONFIG_PATH` | no | `/app/data/config.json` | Runtime config path |
 | `SESSION_DIR` | no | `/app/data/sessions` | Session directory |
 
-Startup validation fails fast if required variables are missing/invalid.
+Startup validation fails fast if required variables are missing or invalid.
 
 ## Privacy and resource limits
 
-- No message bodies are logged at INFO; logs contain channel/subscriber
+- No message bodies are logged at INFO; logs contain channel and subscriber
   labels, message IDs and counters. Webhook URLs and headers are not logged.
 - `recent_messages` stores metadata only (channel, message ID, timestamp, edit
   and media flags) and is capped at 50 entries.
-- Media larger than `GATEWAY_MAX_MEDIA_BYTES` is skipped before/after download.
+- Media larger than `GATEWAY_MAX_MEDIA_BYTES` is skipped before or after
+  download.
 - Adding or removing subscribers persists atomically under a config lock.
 
 ## Running and testing
@@ -117,9 +118,9 @@ saves.
 
 ## Known limitations
 
-- Webhook delivery has no outbox/retry/payload signing yet; failed deliveries
-  are counted/logged and dropped.
+- Webhook delivery has no outbox, retry or payload signing yet; failed
+  deliveries are counted, logged and dropped.
 - `_seen_message_ids` is in-memory (bounded per channel); polling covers recent
-  gaps after restart.
+  gaps after a restart.
 - Setup endpoints stay enabled while the service runs; they are authenticated
   and should only be reachable on localhost.

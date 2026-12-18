@@ -72,8 +72,8 @@ environment configuration.
 
 1. `list_groups()` — see configured groups from `config/groups.yaml`.
 2. `list_dialogs(limit=300)` — find channel IDs visible to the gateway session.
-3. `suggest_group(channel_id)` — get a heuristic/LLM suggestion (uses optional
-   Anthropic key or sends nothing externally).
+3. `suggest_group(channel_id)` — get a heuristic or LLM suggestion (uses the
+   optional Anthropic key or sends nothing externally).
 4. `subscribe(channel_ids=[...], group="research")` — adds the channel(s) to
    the gateway (the live listener picks them up without a restart) and creates
    a subscriber to the pipeline ingestion endpoint with the

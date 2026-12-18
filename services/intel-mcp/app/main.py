@@ -11,7 +11,7 @@ from typing import Optional
 
 from mcp.server.fastmcp import FastMCP
 
-from app import clients, config, groups, suggest
+from app import clients, groups, suggest
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")

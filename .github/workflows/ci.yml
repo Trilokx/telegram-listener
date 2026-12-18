@@ -30,6 +30,12 @@ jobs:
 
       - name: Install gateway dependencies
         run: python -m pip install -r services/gateway/requirements.txt pytest==8.3.3
+
+      - name: Lint with ruff
+        run: |
+          python -m pip install ruff==0.8.6
+          ruff check services scripts
+
       - name: Gateway tests
         run: python -m pytest services/gateway/tests -q
 
@@ -57,3 +63,13 @@ jobs:
           OPENROUTER_API_KEY: "ci-dummy-key"
           OPENROUTER_JEV_MODEL: "ci/dummy-model"
         run: docker compose config -q
+
+      - name: Build container images
+        env:
+          TELEGRAM_API_ID: "1"
+          TELEGRAM_API_HASH: "dummy"
+          GATEWAY_API_TOKEN: "ci-dummy-gateway-token"
+          INTEL_API_TOKEN: "ci-dummy-intel-token"
+          OPENROUTER_API_KEY: "ci-dummy-key"
+          OPENROUTER_JEV_MODEL: "ci/dummy-model"
+        run: docker compose build

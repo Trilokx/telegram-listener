@@ -1,13 +1,13 @@
 # Agent setup
 
-This guide helps an assistant or operator start using the generic Telegram
-listener stack safely on a workstation. It uses generic examples only and
-contains no real channels, chat IDs, credentials or personal paths.
+This guide helps an assistant or operator start using Telegram Listener safely
+on a workstation. It uses generic examples only and contains no real channels,
+chat IDs, credentials or personal paths.
 
 ## 1. Prepare the repository locally
 
 ```bash
-git clone <your-private-repo-url> telegram-listener
+git clone https://github.com/Trilokx/telegram-listener.git
 cd telegram-listener
 cp .env.example .env
 chmod 600 .env

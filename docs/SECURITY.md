@@ -42,8 +42,8 @@ the host, `.env`, session files and databases as sensitive.
   not print message content when the bot token is missing.
 - **Repository hygiene:** `.env`, sessions, databases, WAL files, runtime
   `config.json` and local overrides are gitignored. `scripts/secret_scan.py`
-  scans tracked files for credential patterns, personal host paths and legacy
-  non-generic terms; CI runs it before tests.
+  scans tracked files for credential patterns, personal host paths and
+  repository hygiene rules; CI runs it before tests.
 
 ## Endpoint access matrix
 
@@ -141,8 +141,12 @@ These are documented honestly rather than presented as finished:
 - Alert delivery is not durably deduplicated across scheduler restarts.
 - Setup endpoints remain available while the gateway runs (authenticated);
   restrict host access to `127.0.0.1` and consider blocking them in production.
-- Git history scrubbing and credential rotation for any historical repository
-  are owner operations and are not performed by this codebase.
+- Credential rotation and history scrubbing are maintainer operations and are
+  not automated by this codebase.
 
-Report security issues through a private channel to the repository owner; do
-not open a public issue containing credentials or raw message content.
+## Reporting a vulnerability
+
+Do not open a public issue containing credentials or raw message content.
+Report vulnerabilities privately through GitHub's
+[private vulnerability reporting](https://github.com/Trilokx/telegram-listener/security/advisories/new);
+see [SECURITY.md](../SECURITY.md) for scope and response expectations.

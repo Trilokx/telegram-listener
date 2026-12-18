@@ -42,11 +42,10 @@ The `GET /messages/recent` and `/messages/history` endpoints are authenticated.
 
 ## Retention
 
-Retention is configured in exactly one place: the `retention` block in
-`config/groups.yaml`. There is no hardcoded retention in code or a second
-schema. The pipeline loads and validates this block at startup and schedules a
-daily cleanup job at `retention.cleanup_hour_utc` (minute 15, UTC). The job can
-also be triggered manually through the authenticated
+Retention is configured in one place: the `retention` block in
+`config/groups.yaml`. The pipeline loads and validates this block at startup
+and schedules a daily cleanup job at `retention.cleanup_hour_utc` (minute 15,
+UTC). The job can also be triggered manually through the authenticated
 `POST /run/cleanup` endpoint or `./run_pipeline.sh cleanup`.
 
 Default configuration in `config/groups.yaml`:
@@ -124,7 +123,7 @@ Privacy controls:
   local compose overrides are gitignored. The example gateway config is empty
   and no fixture contains real channel/chat IDs or raw messages.
 - `scripts/secret_scan.py` runs in CI and flags credential patterns, personal
-  host paths, forbidden tracked runtime files and legacy domain terms.
+  host paths, forbidden tracked runtime files and repository hygiene rules.
 
 ## Backup and restore (procedure only)
 

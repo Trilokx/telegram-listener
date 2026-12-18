@@ -1,9 +1,9 @@
 # intel-mcp
 
-Thin stdio MCP server for the generic Telegram intelligence stack. It exposes
-gateway subscription management and classified-item queries to MCP clients
-(Claude Desktop, Claude Code, Cursor, etc.) through the authenticated REST
-APIs of the gateway and intel-pipeline.
+Thin stdio MCP server for Telegram Listener. It exposes gateway subscription
+management and classified-item queries to any MCP-compatible client
+(assistants, agents or desktop apps) through the authenticated REST APIs of the
+gateway and intel-pipeline.
 
 It reads `config/groups.yaml` for group names and channel mappings. It does
 not hold Telegram credentials or touch the Telegram session directly. See
@@ -63,13 +63,13 @@ Notes:
 | `INTEL_MCP_SUGGEST_MODEL` | `claude-haiku-4-5-20251001` | Model when the optional key is set. |
 | `INTEL_MCP_HTTP_TIMEOUT` | `10` | HTTP timeout in seconds. |
 
-No API keys belong in this README or in committed `.mcp.json`; use
-environment references and the MCP client's own env configuration.
+No API keys belong in this README or in committed `.mcp.json`; use environment
+references and the MCP client's own env configuration.
 
-## Install / run (stdio)
+## Install and run (stdio)
 
 ```bash
-cd /ABSOLUTE/PATH/TO/telegram-listener/services/intel-mcp
+cd services/intel-mcp
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python -m app.main   # waits on stdio
@@ -85,7 +85,6 @@ absolute path to that interpreter and the environment variables listed above
 PYTHONPATH=services/intel-mcp python -m pytest services/intel-mcp/tests -q
 ```
 
-Offline tests cover required/sent bearer headers, group loading from
+Offline tests cover required and sent bearer headers, group loading from
 `config/groups.yaml`, heuristic group suggestions, placeholder headers on
-`subscribe` and the removal of domain-specific tools. No live backend is
-required.
+`subscribe` and the exposed tool set. No live backend is required.

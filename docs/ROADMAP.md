@@ -1,70 +1,54 @@
-# Roadmap and open audit items
+# Roadmap
 
-Status reflects the generic listener + P0 hardening milestone. Completed items
-are implemented in code and covered by tests where practical; open items are
-listed honestly.
+This page lists implemented capabilities and the hardening work planned next.
+Items are not tied to release dates; completed work ships in the order it is
+reviewed and merged on `main`.
 
-## Completed (P0)
+## Implemented
 
-- Generic cleanup: domain-specific service, prompts, filters, examples,
-  routing blueprint, legacy schema and stale documentation removed; core
-  gateway, durable intel pipeline and generic MCP retained.
-- Security and network: localhost-only host ports; fail-closed token auth on
-  gateway and pipeline sensitive endpoints (including setup, channels,
-  subscribers, messages, dialogs, ingest, run triggers, feedback, signals,
-  stories, briefing); authenticated MCP clients; subscriber headers redacted;
-  least-privilege Compose environment without wholesale `env_file`; non-root,
-  read-only, `cap_drop: [ALL]` and `no-new-privileges` containers.
-- Gateway reliability: startup/disconnect reconnect loop with bounded
-  exponential backoff, watchdog, `connected=False` on loss, `/health/ready`
-  readiness used by healthchecks, single task/handler start per connection,
-  atomic config persistence that keeps `${VAR}` placeholders, no resolved
-  secrets returned.
-- Pipeline/config: scheduler registers channels from the gateway at startup
-  (and each ingest run), fixing zero-channel deployments; startup validation
-  for required env vars including `OPENROUTER_JEV_MODEL`; dead env vars and
-  placeholder IDs removed; clear separation between gateway routing config and
-  `config/groups.yaml`.
-- Data/privacy/retention: single-source retention config with daily cleanup
-  job for messages (group overrides), stories, story events, feedback, dedup
-  log, runs, message steps and LLM usage; cached LLM response text bounded and
-  cleared by age; logs contain no raw message bodies; OpenRouter data flow and
-  per-channel opt-out documented; backup/restore procedure documented.
-- Tests/CI: original 21 pipeline tests kept passing (fixtures generalised),
-  new tests for auth, readiness/reconnect, retention, config/secret
-  placeholders, startup registration and generic cleanup; GitHub Actions
-  workflow runs pytest, `docker compose config`, secret scan and byte-compile
-  check; dependencies pinned.
-- Documentation: README, ARCHITECTURE, RUNBOOK, SECURITY, DATA, CONTRIBUTING,
-  CHANGELOG, `.env.example`, Compose comments, config comments, docs and
-  service READMEs rewritten for the generic stack.
+- **Gateway:** one Telegram user session, runtime channel management without a
+  restart, authenticated webhook fan-out and polling fallback, exponential
+  reconnect/backoff with a watchdog, `/health/ready` readiness checks, and
+  atomic config persistence that keeps `${VAR}` placeholders unresolved.
+- **Pipeline:** polling and webhook ingest, generic grouping and filters,
+  durable checkpointed dedup/story scoring, batched LLM scoring with budget
+  caps, same-story matching, briefings and HIGH-confidence alerts, retention
+  cleanup with per-group message ages, and startup environment validation.
+- **Security:** localhost-only host ports, fail-closed bearer tokens on
+  gateway and pipeline endpoints, authenticated MCP clients, redacted
+  subscriber headers, least-privilege Compose environments and hardened
+  non-root read-only containers.
+- **Privacy:** `llm_enabled: false` opt-out per channel or group, bounded and
+  aged cached LLM response text, logs without raw message bodies, and an
+  OpenRouter data-collection preference.
+- **Quality:** offline tests for gateway, pipeline and MCP behaviour, a CI
+  workflow running tests, byte-compile checks, `docker compose config -q` and
+  the secret/hygiene scan, pinned dependencies and documentation including the
+  architecture, data flow, runbook and security model.
 
-## Remaining P1/P2 items
+## Planned hardening
 
-- **Gateway webhook delivery:** persistent outbox/DLQ, retry with backoff,
-  optional payload signing and per-subscriber circuit breaking. Currently a
-  failed webhook is counted/logged and dropped.
-- **Persistent dedup across restarts:** `_seen_message_ids` is in-memory and
-  poll fallback covers recent gaps; a durable idempotency key per subscriber
-  would tighten at-least-once delivery.
-- **Media handling:** size cap is enforced, but streaming/non-image filtering
-  and memory profiling for large media could be improved.
-- **Alert/briefing idempotence:** durable sent-tracking for HIGH-confidence
-  alerts and briefing dedup across restarts; currently alerts scan a rolling
-  window.
+- **Webhook delivery:** persistent outbox/DLQ, retry with backoff, optional
+  payload signing and per-subscriber circuit breaking. A failed webhook is
+  currently counted/logged and dropped.
+- **Persistent dedup across restarts:** make the gateway seen-message cache
+  durable or add a per-subscriber idempotency key to tighten at-least-once
+  delivery.
+- **Media handling:** improve streaming and non-image filtering, and profile
+  memory use for large media within the configured size cap.
+- **Alert and briefing idempotence:** durable sent-tracking for
+  HIGH-confidence alerts and briefing deduplication across restarts.
 - **Pipeline concurrency:** coordinate scheduler jobs and manual `/run/*`
-  triggers with a lock/queue and consider connection pooling/close semantics
-  for DuckDB across threads; schema version/checksum table.
-- **Rate limiting:** add limits for `/ingest`, setup endpoints and LLM triggers
-  (edge proxy or middleware); localhost binding and auth are in place but not
-  abuse throttling.
-- **Network exposure:** TLS/reverse proxy configuration is deployment-specific
-  and not included; do not expose the services directly.
-- **Dependency/container pinning:** Python packages and base tags are pinned;
-  digest pinning and lockfiles/hashes would further improve reproducibility.
-- **Observability:** structured logs/metrics/alerts and automated backup
-  scheduling are not included.
-- **Secret/history operations (owner action):** credential rotation and any
-  historical git scrub of older repositories are operational tasks for the
-  repository owner; see `docs/SECURITY.md` and `docs/RUNBOOK.md`. No real
-  accounts, sessions or credentials were touched in this work.
+  triggers with a lock or queue, and revisit DuckDB connection handling across
+  threads plus a schema version/checksum table.
+- **Rate limiting:** add limits for `/ingest`, setup endpoints and LLM
+  triggers through edge proxy or middleware.
+- **Network exposure:** ship an example TLS reverse-proxy configuration for
+  deployments that need remote access; direct exposure remains unsupported.
+- **Dependency and container pinning:** add digest pinning and lockfiles/hashes
+  for reproducible builds.
+- **Observability and backups:** structured logs, metrics, alerts and scheduled
+  encrypted backups.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for component boundaries and
+[SECURITY.md](SECURITY.md) for the current security model and open limitations.
