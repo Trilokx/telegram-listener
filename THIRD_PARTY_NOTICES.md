@@ -27,10 +27,13 @@ corresponding packages.
 | Item | License | Source |
 |---|---|---|
 | Geist font (`docs/assets/src/fonts/geist-latin-wght-normal.woff2`) | SIL Open Font License 1.1 (`docs/assets/src/fonts/LICENSE-Geist.txt`) | <https://github.com/vercel/geist-font> |
-| Telegram glyph from Simple Icons v16.41.0 (`docs/assets/src/brand/simple-icons-telegram.svg`) | CC0 1.0 icon path data; Telegram trademark of its owner | <https://github.com/simple-icons/simple-icons> |
+| Telegram glyph from Simple Icons v16.41.0 (`docs/assets/src/brand/simple-icons-telegram.svg`) | CC0 1.0 icon path data; Telegram name and logo are trademarks of their owner | <https://github.com/simple-icons/simple-icons> |
 
-The Telegram glyph is used unmodified for nominative identification in the
-illustrative workflow diagram only and is not part of the project mark. All
+The Telegram glyph is used nominatively to identify the platform in the
+illustrative banner, social preview, project icon, workflow diagram and
+animation under `docs/assets/`, rendered in #26A5E4. It is a third-party Simple
+Icons glyph, not official Telegram artwork, and its use does not imply
+affiliation with or endorsement by Telegram or the Simple Icons project. All
 product names, logos and brands are property of their respective owners. Use of
 these names, logos and brands does not imply endorsement.
 
