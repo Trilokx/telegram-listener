@@ -14,6 +14,9 @@ Telegram Listener is a generic, self-hosted stack with three small services:
    APIs of the gateway and pipeline. It reads `config/groups.yaml` for group
    names and channel mappings.
 
+`<runtime>` is `TL_RUNTIME_DIR`, by default `~/.local/state/telegram-listener`. The
+`config/groups.yaml` in the repository is only the template.
+
 ## Overview
 
 ```mermaid
@@ -38,7 +41,7 @@ flowchart LR
 ### Gateway (`services/gateway`)
 
 - **Telegram session:** one Telethon user session stored under
-  `services/gateway/data/sessions/` (gitignored). Session credentials come from
+  `<runtime>/gateway/sessions/`. Session credentials come from
   `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`.
 - **Connection supervisor:** a single background task owns the connection
   lifecycle. On startup and after any disconnect it retries with exponential
@@ -47,7 +50,8 @@ flowchart LR
   tasks and reconnects. The listener and polling tasks are started at most once
   per live connection, so reconnect or re-login cannot register duplicate
   handlers or tasks.
-- **Readiness:** `GET /health` is liveness only. `GET /health/ready` returns 200
+- **Readiness:** `GET /health` is liveness and returns 503 when config or
+  database is missing or unreadable. `GET /health/ready` returns 200
   only while Telegram is connected and 503 otherwise. Both Dockerfile and
   Compose healthchecks use `/health/ready`; the pipeline waits for a healthy
   gateway.
@@ -119,7 +123,8 @@ Modules:
   duplicate `(source_id, message_hash)` pairs.
 - `GET /stats`, `/signals`, `/stories`, `/briefing/{group}`, `POST /feedback`
   and `POST /run/{step}` require a Bearer token or `X-Webhook-Token`.
-- `/health/ready` checks DuckDB connectivity and returns 503 on failure.
+- `/health` and `/health/ready` check the config file and the DuckDB schema and
+  return 503 on failure.
 
 `GET /signals` filters by `group` (and optional confidence), computes a
 weighted score using learned `source_weights`, and returns stored items.
@@ -163,8 +168,8 @@ weighted score using learned `source_weights`, and returns stored items.
 
 | File | Owner | Contents | Source of truth for |
 |---|---|---|---|
-| `services/gateway/data/config.json` (runtime, gitignored) | gateway | monitored channels, webhook subscribers (URLs + header placeholders) | routing topology |
-| `config/groups.yaml` | pipeline + MCP | defaults, groups, channel mappings/filters, briefing groups, retention | grouping, filtering, schedule, retention, MCP group discovery |
+| `<runtime>/gateway/config.json` | gateway | monitored channels, webhook subscribers (URLs + header placeholders) | routing topology |
+| `<runtime>/config/groups.yaml` | pipeline + MCP | defaults, groups, channel mappings/filters, briefing groups, retention | grouping, filtering, schedule, retention, MCP group discovery |
 | `.env` (local, gitignored) | Compose | credentials and per-service settings | secrets and runtime tunables |
 
 `.env.example` is the only tracked root environment template and matches the

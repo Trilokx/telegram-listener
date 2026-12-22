@@ -43,7 +43,7 @@ secret manager). Never write literal tokens into a committed `.mcp.json`.
         "INTEL_PIPELINE_URL": "http://localhost:8005",
         "GATEWAY_API_TOKEN": "set-in-your-client",
         "INTEL_API_TOKEN": "set-in-your-client",
-        "TELEGRAM_INTEL_ROOT": "/ABSOLUTE/PATH/TO/telegram-listener"
+        "TELEGRAM_INTEL_ROOT": "/ABSOLUTE/PATH/TO/.local/state/telegram-listener"
       }
     }
   }
@@ -63,7 +63,7 @@ environment configuration.
 | `INTEL_PIPELINE_URL` | `http://localhost:8005` | Pipeline base URL. |
 | `GATEWAY_API_TOKEN` | empty (required) | Bearer token for gateway calls. |
 | `INTEL_API_TOKEN` | empty (required) | Bearer token for pipeline calls. |
-| `TELEGRAM_INTEL_ROOT` | repository root auto-derived | Directory containing `config/groups.yaml`. |
+| `TELEGRAM_INTEL_ROOT` | repository root auto-derived | Directory containing `config/groups.yaml`; point it at the runtime directory to use the live file. |
 | `ANTHROPIC_API_KEY` | empty | Optional; enables LLM-backed `suggest_group`; otherwise local heuristics. |
 | `INTEL_MCP_SUGGEST_MODEL` | `claude-haiku-4-5-20251001` | Model when the optional key is set. |
 | `INTEL_MCP_HTTP_TIMEOUT` | `10` | HTTP timeout in seconds. |

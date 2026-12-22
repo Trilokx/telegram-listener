@@ -1,6 +1,7 @@
 """Offline gateway tests: auth, readiness, config placeholders, reconnect."""
 import asyncio
 import json
+import os
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,6 +18,7 @@ def _isolate(monkeypatch, tmp_path):
     gw.connected = False
     gw.client = None
     gw._seen_message_ids.clear()
+    (tmp_path / "config.json").write_text('{"channels": {}, "subscribers": {}}')
     gw.load_config()
     yield
     gw.connected = False
@@ -72,6 +74,31 @@ def test_health_is_public_and_readiness_tracks_connection(client):
     ready = client.get("/health/ready")
     assert ready.status_code == 200
     assert ready.json()["ready"] is True
+
+
+def _assert_unhealthy(client, status):
+    gw.connected = True
+    response = client.get("/health")
+    assert response.status_code == 503
+    assert response.json()["status"] == status
+    assert client.get("/health/ready").status_code == 503
+
+
+def test_health_fails_when_config_is_missing(client):
+    gw.CONFIG_PATH.unlink()
+    _assert_unhealthy(client, "config_missing")
+
+
+@pytest.mark.parametrize("content", ["", "{", "[]", '{"channels": 1}'])
+def test_health_fails_when_config_is_invalid(client, content):
+    gw.CONFIG_PATH.write_text(content)
+    _assert_unhealthy(client, "config_unreadable")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
+def test_health_fails_when_config_is_unreadable(client):
+    gw.CONFIG_PATH.chmod(0)
+    _assert_unhealthy(client, "config_unreadable")
 
 
 def test_subscriber_headers_are_redacted_and_placeholders_persist(client, monkeypatch, tmp_path):

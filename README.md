@@ -90,13 +90,19 @@ cd telegram-listener
 cp .env.example .env
 # Edit .env: set TELEGRAM_API_ID, TELEGRAM_API_HASH, OPENROUTER_API_KEY,
 # OPENROUTER_JEV_MODEL and generated GATEWAY_API_TOKEN / INTEL_API_TOKEN values.
-chown -R "${HOST_UID:-1000}:${HOST_GID:-1000}" db services/gateway/data 2>/dev/null || true
+# If your host user is not 1000:1000, set HOST_UID / HOST_GID in .env.
+./scripts/init_runtime.sh
 docker compose up -d --build
 ```
 
 Generate the two service tokens with `openssl rand -hex 32`; use distinct
 values. Complete the [one-time Telegram login](#one-time-telegram-login) after
 the gateway starts. Both services publish only on `127.0.0.1`.
+
+Runtime data (database, gateway config, Telegram session and the live
+`groups.yaml`) lives outside the checkout in `~/.local/state/telegram-listener`,
+so removing or re-cloning the repository does not destroy it. Override with
+`TL_RUNTIME_DIR`. Compose refuses to start if the directory is missing.
 
 Expected output once the gateway is connected:
 
@@ -111,6 +117,8 @@ $ curl -sf http://127.0.0.1:8005/health/ready
 {"status":"ready"}
 ```
 
+`/health` on either service returns `503` when its config (or, for the
+pipeline, the database) is missing or unreadable.
 `/health/ready` on the gateway returns `503` until Telegram is connected and
 authorized; Compose starts the pipeline only after the gateway is healthy.
 Time to first result: about 5–10 minutes after the required credentials are
@@ -118,8 +126,7 @@ available (first image build plus the one-time Telegram login).
 
 ### One-time Telegram login
 
-The gateway keeps its Telethon session in `services/gateway/data/sessions/`
-(gitignored). Setup endpoints are authenticated like every other sensitive
+The gateway keeps its Telethon session in `~/.local/state/telegram-listener/gateway/sessions/`. Setup endpoints are authenticated like every other sensitive
 gateway endpoint. Load your `.env` into the shell first:
 
 ```bash
@@ -145,8 +152,8 @@ a healthy gateway.
 ### Add channels and subscribers
 
 Channels and webhook subscribers are managed through the authenticated gateway
-REST API or the MCP server. `services/gateway/data/config.json` is runtime state
-and is gitignored; it is created when you first add a channel or subscriber.
+REST API or the MCP server. `~/.local/state/telegram-listener/gateway/config.json` is runtime state;
+`scripts/init_runtime.sh` creates it empty.
 `services/gateway/data/config.example.json` shows the empty structure.
 
 ```bash
@@ -182,7 +189,8 @@ replacement.
 
 ### Channel grouping, filters and retention
 
-`config/groups.yaml` is the single configuration source for:
+`~/.local/state/telegram-listener/config/groups.yaml` (seeded from the
+repository template `config/groups.yaml`) is the single configuration source for:
 
 - mapping monitored channels to groups, types and filters (with `defaults` for
   channels not listed explicitly),
@@ -242,6 +250,7 @@ only the variables named in [docker-compose.yml](docker-compose.yml).
 | `POLL_INTERVAL_MINUTES` | no | `10` | Gateway polling fallback interval in minutes. |
 | `POLL_LOOKBACK` | no | `30` | Messages fetched per channel on each poll. |
 | `GATEWAY_MAX_MEDIA_BYTES` | no | `5242880` | Maximum media payload forwarded to subscribers. |
+| `TL_RUNTIME_DIR` | no | `~/.local/state/telegram-listener` | Host directory holding config, database and session. |
 | `HOST_UID` / `HOST_GID` | no | `1000` / `1000` | Host UID/GID for bind mounts and container processes. |
 | `OPENROUTER_API_KEY` | yes | — | OpenRouter API key for scoring and story matching. |
 | `OPENROUTER_JEV_MODEL` | yes | — | OpenRouter model ID used for scoring and story matching. |
@@ -343,8 +352,8 @@ check, `docker compose config -q` and a container image build on every push to
   cleanup job for messages, stories, story events, feedback, deduplication log,
   runs, message steps and LLM usage. Cached LLM response text is capped and
   cleared after 24 hours by default.
-- Back up `db/intelligence.db`, `services/gateway/data/config.json` and session
-  files encrypted according to [docs/RUNBOOK.md](docs/RUNBOOK.md); never commit
+- Back up `db/intelligence.db`, `gateway/config.json`, `config/groups.yaml` and
+  session files from the runtime directory, encrypted according to [docs/RUNBOOK.md](docs/RUNBOOK.md); never commit
   them.
 - Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 

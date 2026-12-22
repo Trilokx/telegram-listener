@@ -27,6 +27,7 @@ Never paste real values into chats, tickets, docs or commits.
 ## 2. Start and verify
 
 ```bash
+./scripts/init_runtime.sh
 docker compose up -d --build
 docker compose ps
 curl -s http://127.0.0.1:8003/health
@@ -44,7 +45,7 @@ automatically with backoff and reports readiness through `/health/ready`.
 - Inspect available Telegram dialogs through the authenticated gateway:
   `GET http://127.0.0.1:8003/dialogs` with the gateway token.
 - Add channels and subscribers through the gateway API or `intel-mcp`.
-- Add optional grouping/filters in `config/groups.yaml` using your own numeric
+- Add optional grouping/filters in `~/.local/state/telegram-listener/config/groups.yaml` using your own numeric
   channel IDs. Channels without an explicit mapping use `defaults`.
 - Keep `config/groups.yaml` free of secrets; it is committed as a generic
   template and should not contain real private identifiers if the repository

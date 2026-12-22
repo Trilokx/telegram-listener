@@ -10,8 +10,9 @@ PIPELINE_DIR="$SCRIPT_DIR/services/intel-pipeline"
 PYTHON="${PYTHON:-python3}"
 
 export PYTHONPATH="$PIPELINE_DIR"
-export DB_PATH="${DB_PATH:-$SCRIPT_DIR/db/intelligence.db}"
-export CONFIG_PATH="${CONFIG_PATH:-$SCRIPT_DIR/config/groups.yaml}"
+RUNTIME_DIR="${TL_RUNTIME_DIR:-$HOME/.local/state/telegram-listener}"
+export DB_PATH="${DB_PATH:-$RUNTIME_DIR/db/intelligence.db}"
+export CONFIG_PATH="${CONFIG_PATH:-$RUNTIME_DIR/config/groups.yaml}"
 
 case "${1:-}" in
     ingest)

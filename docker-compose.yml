@@ -1,5 +1,8 @@
 # Telegram Listener & Intelligence Stack — single compose file.
 #
+# Runtime data lives outside the checkout, in TL_RUNTIME_DIR (default
+# ~/.local/state/telegram-listener). Prepare it with scripts/init_runtime.sh.
+#
 # Start:   docker compose up -d --build
 # Stop:    docker compose down
 # Logs:    docker compose logs -f gateway intel-pipeline
@@ -13,10 +16,14 @@
 #     it needs below (least privilege).
 #   - Containers run non-root, read-only, with all capabilities dropped and
 #     no-new-privileges. The host UID/GID used for bind-mounted data comes from
-#     HOST_UID / HOST_GID (default 1000:1000); run `chown -R` on ./db and
-#     ./services/gateway/data if your host user differs.
+#     HOST_UID / HOST_GID (default 1000:1000); run `chown -R` on the runtime
+#     directory if your host user differs.
 #   - Gateway healthcheck uses /health/ready, which fails (503) while Telegram
 #     is disconnected so orchestrators and `depends_on` see real readiness.
+
+# Explicit project name: never adopt containers of an older checkout that
+# happens to live in a directory with the same name.
+name: telegram-listener-stack
 
 services:
   # ──────────────────────────────────────────────────────────────────
@@ -51,7 +58,11 @@ services:
       CONFIG_PATH: /app/data/config.json
       SESSION_DIR: /app/data/sessions
     volumes:
-      - ./services/gateway/data:/app/data
+      - type: bind
+        source: ${TL_RUNTIME_DIR:-${HOME}/.local/state/telegram-listener}/gateway
+        target: /app/data
+        bind:
+          create_host_path: false
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8003/health/ready"]
       interval: 30s
@@ -98,8 +109,17 @@ services:
       CONFIG_PATH: /app/config/groups.yaml
       DB_PATH: /app/db/intelligence.db
     volumes:
-      - ./db:/app/db
-      - ./config:/app/config:ro
+      - type: bind
+        source: ${TL_RUNTIME_DIR:-${HOME}/.local/state/telegram-listener}/db
+        target: /app/db
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TL_RUNTIME_DIR:-${HOME}/.local/state/telegram-listener}/config
+        target: /app/config
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
       gateway:
         condition: service_healthy

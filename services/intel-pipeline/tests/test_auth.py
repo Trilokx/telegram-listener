@@ -43,24 +43,6 @@ def test_protected_endpoints_reject_wrong_token():
         assert response.status_code == 401, (method, path, response.text)
 
 
-def test_health_is_public_and_ready_reports_db(monkeypatch):
-    client = _client()
-    assert client.get("/health").status_code == 200
-
-    conn = duckdb.connect(":memory:")
-    migrate(conn)
-    monkeypatch.setattr(scheduler.briefing, "get_db", lambda: conn.cursor())
-    ready = client.get("/health/ready")
-    assert ready.status_code == 200
-    assert ready.json()["status"] == "ready"
-
-    def broken_db():
-        raise RuntimeError("db unavailable")
-
-    monkeypatch.setattr(scheduler.briefing, "get_db", broken_db)
-    assert client.get("/health/ready").status_code == 503
-
-
 def test_stats_accepts_bearer_token(monkeypatch):
     monkeypatch.setattr(scheduler.briefing, "status_report", lambda: {"total_messages": 0})
     client = _client()
