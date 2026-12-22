@@ -35,7 +35,7 @@ separate venvs) so pinned versions do not conflict.
 | Byte-compile check | `python3 -m compileall -q services scripts` |
 | Compose validation | `docker compose config -q` (with dummy env values if needed) |
 | Build container images | `docker compose build` (with dummy env values if needed) |
-| Run the stack locally | `docker compose up -d --build` |
+| Run the stack locally | `./scripts/init_runtime.sh --new-database && docker compose up -d --build` (drop the flag after the first install) |
 | MCP smoke test | `cd services/intel-mcp && .venv/bin/python -m app.main` |
 
 Run `secret_scan.py` with a Python interpreter that has only the standard

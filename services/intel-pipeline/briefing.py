@@ -10,9 +10,10 @@ import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import duckdb
 import httpx
 import yaml
+
+import storage
 
 log = logging.getLogger("intel-pipeline.briefing")
 
@@ -25,9 +26,7 @@ LISTENER_URL = os.getenv("GATEWAY_URL", "http://localhost:8003")
 
 
 def get_db():
-    conn = duckdb.connect(str(DB_PATH))
-    conn.execute("PRAGMA memory_limit='256MB'")
-    return conn
+    return storage.connect(DB_PATH)
 
 
 def load_config():

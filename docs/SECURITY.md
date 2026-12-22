@@ -33,8 +33,8 @@ the host, `.env`, session files and databases as sensitive.
   another service or unrelated domain is injected.
 - **Container hardening:** non-root user, `read_only: true`, `tmpfs: /tmp`,
   `cap_drop: [ALL]`, `no-new-privileges:true`, minimal packages, pinned
-  dependencies and pinned base image tags. Bind mounts (`./db`,
-  `./services/gateway/data`) must be owned by `HOST_UID:HOST_GID` (default
+  dependencies and pinned base image tags. Bind mounts (the runtime
+  directory, `TL_RUNTIME_DIR`) must be owned by `HOST_UID:HOST_GID` (default
   1000:1000).
 - **Log redaction:** gateway and pipeline logs contain message metadata,
   counters, labels and status codes — never raw message bodies, session
@@ -59,7 +59,7 @@ return counts, stats, message content or secrets).
 ## Telegram session and setup handling
 
 - The gateway holds one Telegram user session under
-  `services/gateway/data/sessions/`. The directory is gitignored and the files
+  `<TL_RUNTIME_DIR>/gateway/sessions/`. The directory is outside the checkout and the files
   are full account credentials; restrict host permissions (for example
   `chmod 700` on the directory and `chmod 600` on the session files).
 - `/setup/request-code` and `/setup/verify-code` are authenticated. Prefer

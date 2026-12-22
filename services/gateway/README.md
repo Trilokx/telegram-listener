@@ -6,8 +6,8 @@ authenticated REST API.
 
 - Container name: `telegram-listener-gateway`
 - Host port: `127.0.0.1:8003` (container listens on 8003 internally)
-- Runtime data: `services/gateway/data/` (gitignored `config.json`;
-  `sessions/` holds Telethon session files)
+- Runtime data: `<TL_RUNTIME_DIR>/gateway/` (`config.json`; `sessions/`
+  holds Telethon session files)
 
 ## Reliability
 
@@ -19,7 +19,7 @@ authenticated REST API.
 - Listener and polling tasks start at most once per live client; re-login via
   setup disconnects the old client and cancels old tasks before reconnecting,
   so duplicate handlers and tasks are not registered.
-- `GET /health` is liveness; `GET /health/ready` returns 503 while Telegram is
+- `GET /health` is liveness (503 when `config.json` is missing or unreadable); `GET /health/ready` returns 503 while Telegram is
   disconnected and 200 only when connected. Dockerfile and Compose healthchecks
   use `/health/ready`.
 - The listener filters events against the live runtime channel map, so channels
@@ -41,7 +41,7 @@ authenticated with `GATEWAY_API_TOKEN`:
 
 | Method and path | Auth | Purpose |
 |---|---|---|
-| `GET /health` | public | Liveness: `{"status", "connected"}` |
+| `GET /health` | public | Liveness: `{"status", "connected"}`; 503 when the config is missing or unreadable |
 | `GET /health/ready` | public | 200 when connected; 503 otherwise |
 | `GET /channels` | required | List monitored channels |
 | `POST /channels` | required | Add channel (`channel_id`, optional `name`); effective immediately |

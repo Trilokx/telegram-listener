@@ -5,9 +5,11 @@ usage metadata and gateway routing configuration. Treat all of it as private
 data. No raw data, real channel IDs, chat IDs or secrets are committed to this
 repository.
 
+`<runtime>` is `TL_RUNTIME_DIR`, by default `~/.local/state/telegram-listener`.
+
 ## Where data lives
 
-### DuckDB `db/intelligence.db` (runtime, gitignored)
+### DuckDB `<runtime>/db/intelligence.db`
 
 | Table | Contents |
 |---|---|
@@ -25,10 +27,10 @@ repository.
 
 ### Gateway runtime files (gitignored)
 
-- `services/gateway/data/config.json` — monitored channels (numeric IDs and
+- `<runtime>/gateway/config.json` — monitored channels (numeric IDs and
   names) and webhook subscriber topology. Header values are stored as
   `${VAR}` placeholders, never resolved secrets.
-- `services/gateway/data/sessions/` — Telethon user session files (full
+- `<runtime>/gateway/sessions/` — Telethon user session files (full
   account credentials). Never copy these into the repository or backups
   without access controls.
 
@@ -134,8 +136,8 @@ step-by-step procedure is in
 
 1. Stop the writers (`docker compose stop gateway intel-pipeline`) or pause
    scheduled jobs so DuckDB is quiescent.
-2. Copy `db/intelligence.db` (plus any `-wal` file) and
-   `services/gateway/data/config.json`; include session files only if you
+2. Copy `<runtime>/db/intelligence.db` (plus any `-wal` file) and
+   `<runtime>/gateway/config.json`; include session files only if you
    intend to back up account credentials, and store them encrypted with
    `chmod 600`.
 3. Store backups outside the repository with retention and access controls.

@@ -6,8 +6,9 @@ schedule, and exposes a small FastAPI for MCP clients and operators.
 Ports: 8005 (bound to 127.0.0.1 by docker-compose).
 
 Endpoints:
-  GET  /health                 public liveness
-  GET  /health/ready           public readiness (503 when the DB is unavailable)
+  GET  /health                 public liveness (503 when config or DB is
+                               missing or unreadable)
+  GET  /health/ready           public readiness (same checks)
   POST /ingest                 authenticated webhook sink
   GET  /stats                  authenticated status report
   GET  /signals                authenticated ranked items (filter by group)
@@ -45,6 +46,7 @@ import durable
 import ingest
 import processor
 import retention
+import storage
 from runtime_config import validate_runtime_env
 from schema import migrate
 
@@ -172,8 +174,42 @@ def ingest_webhook(payload: IngestPayload):
 
 # ─── Health ─────────────────────────────────────────────────────────────────
 
+def storage_problems() -> list[str]:
+    """Name what is missing or unreadable on disk: "config" and/or "database"."""
+    problems: list[str] = []
+    try:
+        data = ingest.load_config()
+        if not isinstance(data.get("groups"), dict):
+            raise ValueError("groups mapping is required")
+        ingest.get_channel_group_map(data)
+        retention.normalize_retention(data.get("retention"))
+    except Exception:
+        problems.append("config")
+
+    conn = None
+    try:
+        # Check first: duckdb.connect would silently create an empty database.
+        # No open() here: closing any descriptor drops DuckDB's file lock.
+        if not briefing.DB_PATH.is_file() or not os.access(briefing.DB_PATH, os.R_OK | os.W_OK):
+            raise FileNotFoundError("database file")
+        conn = briefing.get_db()
+        conn.execute("SELECT 1 FROM messages LIMIT 1").fetchone()
+    except Exception:
+        problems.append("database")
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return problems
+
+
 @app.get("/health")
 def health():
+    problems = storage_problems()
+    if problems:
+        return JSONResponse(status_code=503, content={"status": "error", "problems": problems})
     return {"status": "ok", "schedules": {
         "poll_minutes": POLL_MIN,
         "score_hours_utc": SCORE_HOURS,
@@ -185,19 +221,9 @@ def health():
 
 @app.get("/health/ready")
 def health_ready():
-    conn = None
-    try:
-        conn = briefing.get_db()
-        conn.execute("SELECT 1").fetchone()
-        return {"status": "ready"}
-    except Exception:
+    if storage_problems():
         return JSONResponse(status_code=503, content={"status": "not_ready"})
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
+    return {"status": "ready"}
 
 
 # ─── Read APIs ──────────────────────────────────────────────────────────────
@@ -419,21 +445,28 @@ def start_scheduler():
     return sched
 
 
-def init_db():
-    """Idempotent schema init."""
-    conn = briefing.get_db()
+def init_db() -> bool:
+    """Migrate the existing database; create one only for a marked first install."""
+    storage.create_if_requested(briefing.DB_PATH)
+    try:
+        conn = briefing.get_db()
+    except storage.DatabaseMissing as exc:
+        log.error("%s. /health stays 503; restore it and restart (first install: "
+                  "scripts/init_runtime.sh --new-database)", exc)
+        return False
     try:
         migrate(conn)
     finally:
         conn.close()
     log.info("db schema initialised")
+    return True
 
 
 def startup():
     """Validate configuration, initialise storage, register channels, schedule jobs."""
     validate_runtime_env()
-    init_db()
-    ingest.register_channels_from_listener()
+    if init_db() is not False:
+        ingest.register_channels_from_listener()
     return start_scheduler()
 
 

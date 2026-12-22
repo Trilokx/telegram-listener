@@ -6,6 +6,17 @@ versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- Runtime data moved out of the checkout to `TL_RUNTIME_DIR` (default
+  `~/.local/state/telegram-listener`); create it with `scripts/init_runtime.sh`.
+  Bind mounts no longer create missing host directories.
+- `/health` returns `503` when the config or database is missing or unreadable.
+- The compose project is named `telegram-listener-stack`.
+- The pipeline no longer creates a missing database on start; a first install
+  needs `scripts/init_runtime.sh --new-database`.
+- `skip_backlog.py` marks unprocessed messages as handled without model calls.
+
 ### Added
 
 - Generic Telegram listener stack: a gateway with one Telethon user session and

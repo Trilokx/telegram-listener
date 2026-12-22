@@ -7,8 +7,9 @@ REST API and persisted atomically in config.json. Environment placeholders
 (``${VAR}``) are resolved at runtime and are never written back to disk.
 
 Public endpoints:
-  GET  /health              - liveness and minimal connection status
-  GET  /health/ready        - readiness (503 while Telegram is disconnected)
+  GET  /health              - liveness and connection status (503 when the
+                              runtime config is missing or unreadable)
+  GET  /health/ready        - readiness (also 503 while Telegram is disconnected)
 
 Authenticated endpoints (``Authorization: Bearer <GATEWAY_API_TOKEN>`` or
 ``X-API-Token``; fail-closed when the token is not configured):
@@ -41,6 +42,7 @@ from typing import Optional
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger("telegram-listener")
@@ -817,8 +819,22 @@ async def remove_subscriber(subscriber_id: str):
 
 # ─── Status & Debug ──────────────────────────────────────────────────────────
 
+def config_problem() -> Optional[str]:
+    """Check the config on disk; the in-memory copy can outlive a deleted file."""
+    try:
+        Config(**json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return "config_missing"
+    except Exception:
+        return "config_unreadable"
+    return None
+
+
 @app.get("/health")
 async def health():
+    problem = config_problem()
+    if problem:
+        return JSONResponse(status_code=503, content={"status": problem, "connected": connected})
     return {
         "status": "ok" if connected else "disconnected",
         "connected": connected,
@@ -827,11 +843,9 @@ async def health():
 
 @app.get("/health/ready")
 async def health_ready():
-    if connected:
+    if connected and config_problem() is None:
         return {"ready": True, "connected": True}
-    from fastapi.responses import JSONResponse
-
-    return JSONResponse(status_code=503, content={"ready": False, "connected": False})
+    return JSONResponse(status_code=503, content={"ready": False, "connected": connected})
 
 
 @app.get("/messages/recent", dependencies=[Depends(require_auth)])

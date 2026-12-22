@@ -7,7 +7,7 @@ retention cleanup and an authenticated REST API.
 - Container name: `telegram-intel-pipeline`
 - Host port: `127.0.0.1:8005` (container listens on 8005 internally)
 - Database: DuckDB at `DB_PATH` (`/app/db/intelligence.db` in Compose, mounted
-  from `./db`, gitignored)
+  from `<TL_RUNTIME_DIR>/db`)
 - Config: `CONFIG_PATH` (`/app/config/groups.yaml` in Compose, read-only mount)
 
 ## Flow
@@ -68,8 +68,8 @@ polling /messages/history ─┴──► messages (dedup on source_id + message
 
 | Method and path | Auth | Purpose |
 |---|---|---|
-| `GET /health` | public | Liveness and schedule summary |
-| `GET /health/ready` | public | DuckDB readiness; 503 on failure |
+| `GET /health` | public | Schedule summary; 503 when config or database is missing or unreadable |
+| `GET /health/ready` | public | Config and DuckDB readiness; 503 on failure |
 | `POST /ingest` | `X-Webhook-Token` or Bearer | Store a webhook message (same mapping and filters as polling; deduplicated) |
 | `GET /stats` | Bearer or `X-Webhook-Token` | Message counts by group and confidence |
 | `GET /signals?group=&confidence=&min_signal=&since_hours=&limit=` | required | Ranked scored items with learned source weights |

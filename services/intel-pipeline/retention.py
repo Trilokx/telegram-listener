@@ -8,8 +8,9 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import duckdb
 import yaml
+
+import storage
 
 log = logging.getLogger("intel-pipeline.retention")
 
@@ -97,9 +98,7 @@ def load_retention_config(config_path: str | Path | None = None) -> dict:
 
 def _connect():
     db_path = Path(os.getenv("DB_PATH", str(BASE_DIR / "db" / "intelligence.db")))
-    conn = duckdb.connect(str(db_path))
-    conn.execute("PRAGMA memory_limit='256MB'")
-    return conn
+    return storage.connect(db_path)
 
 
 def _count(conn, table: str) -> int:

@@ -4,6 +4,7 @@
 
 ```bash
 cp .env.example .env       # once; fill in values locally, never commit .env
+./scripts/init_runtime.sh --new-database  # first install only
 docker compose up -d --build
 docker compose ps
 docker compose logs -f gateway intel-pipeline
@@ -23,10 +24,23 @@ curl -sf http://127.0.0.1:8005/health/ready
 authorized. Compose uses this as the gateway healthcheck and starts the
 pipeline only after the gateway is healthy.
 
+Runtime data lives in `TL_RUNTIME_DIR` (default `~/.local/state/telegram-listener`):
+`config/groups.yaml`, `db/intelligence.db`, `gateway/config.json` and
+`gateway/sessions/`. The commands below assume:
+
+```bash
+RUNTIME="${TL_RUNTIME_DIR:-$HOME/.local/state/telegram-listener}"
+```
+
+`/health` returns 503 when a service cannot read its config or database.
+The pipeline never recreates a missing database: restore the file and restart
+`intel-pipeline`. `--new-database` is for a first install only.
+See [OVERSTAP.md](OVERSTAP.md) for replacing an older running stack.
+
 If the containers cannot write bind mounts, fix ownership on the host:
 
 ```bash
-sudo chown -R "${HOST_UID:-1000}:${HOST_GID:-1000}" db services/gateway/data
+sudo chown -R "${HOST_UID:-1000}:${HOST_GID:-1000}" "$RUNTIME"
 ```
 
 ## Initial Telegram login
@@ -58,7 +72,7 @@ curl -s -X POST http://127.0.0.1:8003/setup/verify-code \
 ```
 
 5. Check `curl -sf http://127.0.0.1:8003/health/ready`. The session is stored
-   in `services/gateway/data/sessions/` (gitignored). Protect it with host
+   in `$RUNTIME/gateway/sessions/`. Protect it with host
    permissions (`chmod 700` directory, `chmod 600` files).
 
 To revoke a session: log out the device from Telegram, stop the gateway,
@@ -67,18 +81,18 @@ delete the session file and re-run setup.
 ## Channels, subscribers and groups
 
 - **Gateway channels/subscribers** live in runtime
-  `services/gateway/data/config.json` and are managed through the
+  `$RUNTIME/gateway/config.json` and are managed through the
   authenticated gateway API or `intel-mcp`. New channels are picked up by the
   live listener without a restart.
-- **Groups, filters, schedule and retention** live in `config/groups.yaml`.
+- **Groups, filters, schedule and retention** live in
+  `$RUNTIME/config/groups.yaml`.
   Channels not listed in a group use the `defaults` mapping. The pipeline
   registers monitored channels from the gateway at startup and refreshes that
   list at the start of each ingest run.
 - **Add a channel:** `POST /channels`, then subscribe it to
   `http://intel-pipeline:8005/ingest` with header
   `X-Webhook-Token: ${INTEL_API_TOKEN}`. If it needs a non-default group, add
-  its numeric ID mapping to `config/groups.yaml` (not committed if you prefer
-  to keep even IDs private; the file is runtime config).
+  its numeric ID mapping to `$RUNTIME/config/groups.yaml`.
 - **Remove a channel:** `DELETE /channels/{id}` removes its subscribers too.
 - **Verify:** authenticated `GET http://127.0.0.1:8005/stats`, or
   `POST /run/ingest` to trigger an immediate poll.
@@ -107,7 +121,7 @@ delete the session file and re-run setup.
 
 ## Retention and cleanup
 
-Retention is read from `config/groups.yaml` (`retention:` block) at startup and
+Retention is read from `$RUNTIME/config/groups.yaml` (`retention:` block) at startup and
 scheduled daily at `cleanup_hour_utc`:15 UTC. To run it immediately (requires
 the pipeline token):
 
@@ -136,9 +150,9 @@ restrict permissions and store them outside the repository.
 2. Create a private backup directory on the host (for example
    `backups/$(date +%Y%m%d-%H%M%S)`; `backups/` is gitignored) with
    `chmod 700`.
-3. Copy `db/intelligence.db` (and any `db/intelligence.db.wal`), plus
-   `services/gateway/data/config.json`. Only include
-   `services/gateway/data/sessions/` if you need to back up account
+3. From `$RUNTIME`, copy `db/intelligence.db` (and any
+   `db/intelligence.db.wal`), `config/groups.yaml` and
+   `gateway/config.json`. Only include `gateway/sessions/` if you need to back up account
    credentials; protect it accordingly.
 4. Encrypt the archive (for example with `age` or `gpg`) and store it with
    appropriate access controls and retention. Do not commit or upload it
@@ -148,8 +162,7 @@ restrict permissions and store them outside the repository.
 **Restore (temporary or real environment):**
 
 1. Stop the stack: `docker compose stop intel-pipeline gateway`.
-2. Restore the database file into `db/intelligence.db` and the gateway config
-   into `services/gateway/data/config.json` (and sessions if included).
+2. Restore the files into the same places under `$RUNTIME`.
 3. Restore ownership to `HOST_UID:HOST_GID` (`chown -R` as above).
 4. Start the stack and verify `/health/ready` for both services and an
    authenticated `GET /stats`.

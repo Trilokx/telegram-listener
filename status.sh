@@ -14,13 +14,13 @@ docker compose ps 2>/dev/null | tail -n +2 || true
 echo ""
 
 echo "2. Database snapshot:"
-"$PYTHON" - "$SCRIPT_DIR/db/intelligence.db" <<'PY'
+"$PYTHON" - "${TL_RUNTIME_DIR:-$HOME/.local/state/telegram-listener}/db/intelligence.db" <<'PY'
 import pathlib
 import sys
 
 db = pathlib.Path(sys.argv[1])
 if not db.exists():
-    print("   (no db/intelligence.db yet — run the pipeline first)")
+    print("   (no runtime database yet — run the pipeline first)")
     raise SystemExit(0)
 try:
     import duckdb
