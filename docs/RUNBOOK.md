@@ -4,7 +4,7 @@
 
 ```bash
 cp .env.example .env       # once; fill in values locally, never commit .env
-./scripts/init_runtime.sh  # once; creates the runtime directory
+./scripts/init_runtime.sh --new-database  # first install only
 docker compose up -d --build
 docker compose ps
 docker compose logs -f gateway intel-pipeline
@@ -33,6 +33,8 @@ RUNTIME="${TL_RUNTIME_DIR:-$HOME/.local/state/telegram-listener}"
 ```
 
 `/health` returns 503 when a service cannot read its config or database.
+The pipeline never recreates a missing database: restore the file and restart
+`intel-pipeline`. `--new-database` is for a first install only.
 See [OVERSTAP.md](OVERSTAP.md) for replacing an older running stack.
 
 If the containers cannot write bind mounts, fix ownership on the host:

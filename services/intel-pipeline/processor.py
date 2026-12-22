@@ -12,9 +12,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-import duckdb
 import httpx
 import yaml
+
+import storage
 
 log = logging.getLogger("intel-pipeline")
 
@@ -66,9 +67,7 @@ class PendingLLMRequest(RuntimeError):
 
 
 def get_db():
-    conn = duckdb.connect(str(DB_PATH))
-    conn.execute("PRAGMA memory_limit='256MB'")
-    return conn
+    return storage.connect(DB_PATH)
 
 
 def load_config():

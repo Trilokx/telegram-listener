@@ -24,7 +24,8 @@ R="${TL_RUNTIME_DIR:-$HOME/.local/state/telegram-listener}"
 
 1. Werk een checkout van `main` bij op een vaste plek (geen tijdelijke
    worktree). Controleer eerst met `git status -sb` op lokale commits.
-2. `./scripts/init_runtime.sh` vult alleen aan wat ontbreekt. Controleer dat
+2. `./scripts/init_runtime.sh` vult alleen aan wat ontbreekt. Gebruik hier
+   **niet** `--new-database`. Controleer dat
    `$R/config/groups.yaml`, `$R/db/intelligence.db` en `$R/gateway/config.json`
    de bedoelde bestanden zijn.
 3. Leg de kanaallijst opnieuw vast en vergelijk het aantal met
@@ -40,18 +41,26 @@ R="${TL_RUNTIME_DIR:-$HOME/.local/state/telegram-listener}"
      `/revoke`) met chat-ID; trek de oude in;
    - `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_PHONE`
      (van <https://my.telegram.org>);
-   - `HOST_UID` en `HOST_GID` (`id -u`, `id -g`).
+   - `HOST_UID` en `HOST_GID` (`id -u`, `id -g`);
+   - **scoring uit**, met deze twee regels:
+
+     ```text
+     LLM_DAILY_BUDGET_USD=0.000001
+     LLM_SCORE_STOP_USD=0.000001
+     ```
+
+     Elke modelaanroep past dan niet in het budget en wordt niet gedaan.
 5. Controleren en alvast bouwen. Dit raakt de oude stack niet: de
    projectnaam en images zijn anders.
 
    ```bash
    dc() { docker compose --env-file "$R/.env" "$@"; }
    dc config -q && dc build
+   dc config | grep -E 'LLM_(DAILY_BUDGET|SCORE_STOP)'   # beide 0.000001
    ```
 
-Let op: bij de eerste scoringsronde worden ook de nog onverwerkte berichten uit
-de databasekopie beoordeeld. Dat zijn betaalde modelaanroepen, begrensd door
-`LLM_DAILY_BUDGET_USD`.
+Ga niet verder als die laatste regel iets anders toont (een variabele in je
+shell gaat vóór `.env`).
 
 ## 2. Omschakelen (hierna geen weg terug naar de oude verbinding)
 
@@ -93,23 +102,27 @@ curl -sf http://127.0.0.1:8005/health/ready
 
 ## 4. Bewijs: een nieuw bericht komt binnen en wordt verwerkt
 
-1. Noteer de tellingen: `stats()` hieronder.
+Dit kost niets zolang scoring uit staat.
+
+1. Noteer de tellingen (`stats` hieronder) en de tijd:
+   `SINCE=$(date -u +%Y-%m-%dT%H:%M:%S)`.
 2. Wacht op (of plaats zelf) een bericht van minstens 20 tekens in een gevolgd
    kanaal dat door de filters komt.
 3. Binnengekomen: `dc logs --since 10m gateway` toont `Forwarded message`, en
    het totaal in `stats` is opgelopen.
-4. Verwerkt: draai de scoring en bekijk de briefing van de groep van dat
-   kanaal.
+4. Verwerkt: `run/classify` voegt het bericht zonder modelaanroep toe aan een
+   verhaal. De teller `count` van `stories` sinds `$SINCE` is groter dan nul.
 
 ```bash
 stats() { curl -s http://127.0.0.1:8005/stats -H "Authorization: Bearer $INTEL_API_TOKEN"; echo; }
 stats
 curl -s -X POST http://127.0.0.1:8005/run/classify -H "Authorization: Bearer $INTEL_API_TOKEN"
-curl -s "http://127.0.0.1:8005/briefing/<groep>?hours=1" -H "Authorization: Bearer $INTEL_API_TOKEN"
+curl -s "http://127.0.0.1:8005/stories?since=$SINCE&limit=500" \
+  -H "Authorization: Bearer $INTEL_API_TOKEN" | python3 -c 'import json,sys; print(json.load(sys.stdin)["count"])'
 ```
 
-Met een grote achterstand of een bereikt dagbudget kan het nieuwe bericht pas
-in een latere ronde aan de beurt komen.
+De briefing toont alleen beoordeelde berichten en blijft dus leeg tot scoring
+aan staat (stap 7).
 
 ## 5. Bewijs na herstart
 
@@ -129,6 +142,23 @@ nieuw bericht.
 - Werk de MCP-clientconfiguratie bij: nieuwe tokens, pad naar deze checkout en
   `TELEGRAM_INTEL_ROOT=$R`.
 
+## 7. Scoring aanzetten (alleen als jij dat wilt)
+
+Eerst de achterstand overslaan. Dat markeert alle onverwerkte berichten (uit de
+databasekopie én wat sinds de overstap binnenkwam) als afgehandeld. Er wordt
+niets verwijderd en er gaat niets naar het model. Ze komen niet in briefings.
+
+```bash
+dc stop intel-pipeline
+dc run --rm --no-deps intel-pipeline python skip_backlog.py          # alleen tellen
+dc run --rm --no-deps intel-pipeline python skip_backlog.py --apply
+```
+
+Haal daarna de twee `LLM_`-regels uit `.env` (standaard: 0.05 en 0.045 USD per
+dag) en start: `dc up -d intel-pipeline`. Controleer de briefing na de volgende
+ronde met `curl -s "http://127.0.0.1:8005/briefing/<groep>?hours=24"` en
+dezelfde `Authorization`-header.
+
 ## Terugdraaien
 
 - **Vóór stap 2:** er is niets veranderd aan de draaiende stack.
@@ -141,10 +171,8 @@ nieuw bericht.
      **kopie** van de runtime-map en log opnieuw in. Dit is niet getest.
 - **Database terugzetten:** `dc stop intel-pipeline`, zet de huidige database
   opzij (niet verwijderen) en kopieer de archiefkopie naar
-  `$R/db/intelligence.db`. Berichten van na die kopie ontbreken dan.
+  `$R/db/intelligence.db` en start met `dc up -d intel-pipeline`. Berichten van
+  na die kopie ontbreken dan.
 
-## Bekende grens
-
-`/health` meldt een database die tijdens het draaien verdwijnt. Start je de
-pipeline daarna opnieuw, dan maakt hij een lege database aan. Controleer na
-zo'n fout dus eerst `$R/db/` voordat je herstart.
+Ontbreekt de database, dan maakt de pipeline geen nieuwe aan en blijft
+`/health` op 503 tot je hem hebt teruggezet en de pipeline hebt herstart.

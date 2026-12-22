@@ -46,6 +46,7 @@ import durable
 import ingest
 import processor
 import retention
+import storage
 from runtime_config import validate_runtime_env
 from schema import migrate
 
@@ -444,21 +445,28 @@ def start_scheduler():
     return sched
 
 
-def init_db():
-    """Idempotent schema init."""
-    conn = briefing.get_db()
+def init_db() -> bool:
+    """Migrate the existing database; create one only for a marked first install."""
+    storage.create_if_requested(briefing.DB_PATH)
+    try:
+        conn = briefing.get_db()
+    except storage.DatabaseMissing as exc:
+        log.error("%s. /health stays 503; restore it and restart (first install: "
+                  "scripts/init_runtime.sh --new-database)", exc)
+        return False
     try:
         migrate(conn)
     finally:
         conn.close()
     log.info("db schema initialised")
+    return True
 
 
 def startup():
     """Validate configuration, initialise storage, register channels, schedule jobs."""
     validate_runtime_env()
-    init_db()
-    ingest.register_channels_from_listener()
+    if init_db() is not False:
+        ingest.register_channels_from_listener()
     return start_scheduler()
 
 

@@ -27,7 +27,7 @@ Never paste real values into chats, tickets, docs or commits.
 ## 2. Start and verify
 
 ```bash
-./scripts/init_runtime.sh
+./scripts/init_runtime.sh --new-database   # first install only
 docker compose up -d --build
 docker compose ps
 curl -s http://127.0.0.1:8003/health

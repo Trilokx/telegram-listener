@@ -13,6 +13,9 @@ versioning.
   Bind mounts no longer create missing host directories.
 - `/health` returns `503` when the config or database is missing or unreadable.
 - The compose project is named `telegram-listener-stack`.
+- The pipeline no longer creates a missing database on start; a first install
+  needs `scripts/init_runtime.sh --new-database`.
+- `skip_backlog.py` marks unprocessed messages as handled without model calls.
 
 ### Added
 

@@ -91,7 +91,7 @@ cp .env.example .env
 # Edit .env: set TELEGRAM_API_ID, TELEGRAM_API_HASH, OPENROUTER_API_KEY,
 # OPENROUTER_JEV_MODEL and generated GATEWAY_API_TOKEN / INTEL_API_TOKEN values.
 # If your host user is not 1000:1000, set HOST_UID / HOST_GID in .env.
-./scripts/init_runtime.sh
+./scripts/init_runtime.sh --new-database   # first install only
 docker compose up -d --build
 ```
 
@@ -102,7 +102,9 @@ the gateway starts. Both services publish only on `127.0.0.1`.
 Runtime data (database, gateway config, Telegram session and the live
 `groups.yaml`) lives outside the checkout in `~/.local/state/telegram-listener`,
 so removing or re-cloning the repository does not destroy it. Override with
-`TL_RUNTIME_DIR`. Compose refuses to start if the directory is missing.
+`TL_RUNTIME_DIR`. Compose refuses to start if the directory is missing. The
+pipeline creates an empty database only after `--new-database`; if a database
+goes missing later, `/health` stays `503` until you restore it.
 
 Expected output once the gateway is connected:
 
