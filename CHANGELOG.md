@@ -17,6 +17,14 @@ versioning.
   needs `scripts/init_runtime.sh --new-database`.
 - `skip_backlog.py` marks unprocessed messages as handled without model calls.
 
+### Fixed
+
+- A group with `digest: false` is now stored only: its messages are marked
+  `APART` without model calls and are left out of stories, `/signals`,
+  briefings and alerts.
+- A missing `TELEGRAM_BRIEFING_CHAT_ID` skips briefing delivery with a warning
+  instead of failing the scheduled job.
+
 ### Added
 
 - Generic Telegram listener stack: a gateway with one Telethon user session and

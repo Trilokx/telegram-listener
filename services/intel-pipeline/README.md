@@ -36,6 +36,10 @@ polling /messages/history ─┴──► messages (dedup on source_id + message
 - **Grouping:** `config/groups.yaml` maps channel IDs to groups, types and
   filters; unlisted channels use `defaults`. Supported filters:
   `keywords_banned`, `keywords_required`, `min_length`, `llm_enabled`.
+- **Stored only:** a group with `digest: false` is ingested and kept, but its
+  messages are marked `APART` without model calls and never appear in
+  `/stories`, `/signals`, briefings or alerts. This covers the stored group
+  name and every channel currently listed in such a group.
 - **Durability:** `durable.py` checkpoints steps in `runs` and `message_steps`;
   restarts resume committed work without repeating paid calls. LLM requests
   are cached by deterministic `request_key`; 429 retries, 4xx fail/reserve,

@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 import yaml
 
+import processor
 import storage
 
 log = logging.getLogger("intel-pipeline.briefing")
@@ -44,7 +45,11 @@ def send_telegram(message: str, chat_id: str | None = None) -> bool:
     """Send a briefing via the Telegram Bot API; never prints message content."""
     chat_id = chat_id or os.getenv("TELEGRAM_BRIEFING_CHAT_ID")
     if not chat_id:
-        raise ValueError("TELEGRAM_BRIEFING_CHAT_ID environment variable not set")
+        log.warning(
+            "TELEGRAM_BRIEFING_CHAT_ID is not set; briefing not sent (%d chars)",
+            len(message),
+        )
+        return False
 
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not bot_token:
@@ -76,12 +81,16 @@ def send_telegram(message: str, chat_id: str | None = None) -> bool:
 # ─── Briefing Generator ─────────────────────────────────────────────────
 
 def generate_group_briefing(group_name: str, hours: int = 2) -> str | None:
-    """Generate briefing text for one group."""
+    """Generate briefing text for one group; None for a ``digest: false`` group."""
+    exclusions = processor.digest_exclusions(load_config())
+    if group_name in exclusions[0]:
+        return None
+    hidden, hidden_params = processor.digest_filter_sql(exclusions)
     conn = get_db()
     cutoff = _utcnow_naive() - timedelta(hours=hours)
     try:
         signals = conn.execute(
-            """
+            f"""
             SELECT
                 m.llm_verdict,
                 m.llm_confidence,
@@ -93,12 +102,12 @@ def generate_group_briefing(group_name: str, hours: int = 2) -> str | None:
             WHERE m.group_name = ?
               AND m.processed = TRUE
               AND m.signal IS NOT NULL
-              AND m.received_at > ?
+              AND m.received_at > ?{hidden}
             ORDER BY m.signal * COALESCE(sw.weight, 1.0) DESC,
                 m.received_at DESC
             LIMIT 15
             """,
-            (group_name, cutoff),
+            (group_name, cutoff, *hidden_params),
         ).fetchall()
     finally:
         conn.close()
@@ -191,22 +200,25 @@ def run_hourly_briefing() -> int:
 
 def send_high_confidence_alert() -> int:
     """Send alerts for HIGH-confidence items in the last 15 minutes."""
+    hidden, hidden_params = processor.digest_filter_sql(
+        processor.digest_exclusions(load_config())
+    )
     conn = get_db()
     cutoff = _utcnow_naive() - timedelta(minutes=15)
     try:
         alerts = conn.execute(
-            """
-            SELECT llm_verdict, source_name, group_name
-            FROM messages
-            WHERE processed = TRUE
-              AND llm_confidence = 'HIGH'
-              AND llm_verdict NOT IN ('FILTERED', 'DEDUP', 'NO SIGNAL',
-                                      'LLM_DISABLED', 'LLM_PARSE_ERROR')
-              AND received_at > ?
-            ORDER BY received_at DESC
+            f"""
+            SELECT m.llm_verdict, m.source_name, m.group_name
+            FROM messages m
+            WHERE m.processed = TRUE
+              AND m.llm_confidence = 'HIGH'
+              AND m.llm_verdict NOT IN ('FILTERED', 'DEDUP', 'NO SIGNAL',
+                                        'LLM_DISABLED', 'LLM_PARSE_ERROR')
+              AND m.received_at > ?{hidden}
+            ORDER BY m.received_at DESC
             LIMIT 5
             """,
-            (cutoff,),
+            (cutoff, *hidden_params),
         ).fetchall()
     finally:
         conn.close()

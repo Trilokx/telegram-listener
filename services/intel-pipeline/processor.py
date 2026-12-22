@@ -291,18 +291,25 @@ def _record_step(conn, msg_id: int, step: str, run_id: str) -> None:
     )
 
 
-def _recent_story_candidates(conn, received_at, limit: int = 12) -> list[dict]:
+def _recent_story_candidates(
+    conn,
+    received_at,
+    limit: int = 12,
+    exclusions: tuple[set[str], set[str]] = (set(), set()),
+) -> list[dict]:
+    # A story that started in an excluded group must not swallow a digest message.
+    hidden, hidden_params = digest_filter_sql(exclusions)
     rows = conn.execute(
-        """
+        f"""
         SELECT s.id, s.key, m.raw_text
         FROM stories s
         JOIN story_events se ON se.story_id = s.id AND se.kind = 'new'
         JOIN messages m ON m.id = se.msg_id
-        WHERE s.last_seen >= ? - INTERVAL '24 hours' AND s.first_seen <= ?
+        WHERE s.last_seen >= ? - INTERVAL '24 hours' AND s.first_seen <= ?{hidden}
         ORDER BY s.last_seen DESC
         LIMIT ?
         """,
-        (received_at, received_at, limit),
+        (received_at, received_at, *hidden_params, limit),
     ).fetchall()
     return [{"id": row[0], "key": row[1], "text": row[2]} for row in rows]
 
@@ -364,6 +371,44 @@ def _llm_dedup_allowed(received_at) -> bool:
     return age_hours <= DEDUP_LLM_HOURS
 
 
+def digest_exclusions(config: Optional[dict]) -> tuple[set[str], set[str]]:
+    """Group names and channel IDs that ``digest: false`` keeps out of digest output."""
+    groups: set[str] = set()
+    channels: set[str] = set()
+    for name, group in ((config or {}).get("groups", {}) or {}).items():
+        if (group or {}).get("digest") is False:
+            groups.add(str(name))
+            channels.update(str(item.get("channel_id")) for item in group.get("channels", []) or [])
+    return groups, channels
+
+
+def digest_filter_sql(exclusions: tuple[set[str], set[str]]) -> tuple[str, list[str]]:
+    """SQL condition (on ``messages m``) and parameters hiding excluded messages.
+
+    Matches the stored group name, so history of an excluded group stays hidden,
+    and the channel ID, so a channel moved into such a group is hidden at once.
+    """
+    clause, params = "", []
+    for column, values in zip(("m.group_name", "m.source_id"), exclusions):
+        if values:
+            clause += f" AND COALESCE({column}, '') NOT IN ({', '.join('?' * len(values))})"
+            params += sorted(values)
+    return clause, params
+
+
+def _mark_apart(conn, msg_id: int, run_id: str) -> None:
+    conn.execute(
+        """
+        UPDATE messages SET processed = TRUE, llm_verdict = 'APART',
+            llm_processed_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND processed IS NOT TRUE
+        """,
+        (msg_id,),
+    )
+    _record_step(conn, msg_id, "dedup", run_id)
+    _record_step(conn, msg_id, "score", run_id)
+
+
 def _channel_filter(config: dict, source_id: str, group_name: str) -> Optional[dict]:
     group_config = (config.get("groups", {}) or {}).get(group_name, {}) or {}
     channel = next(
@@ -395,9 +440,10 @@ def _choose_story(
     raw_text: str,
     received_at,
     allow_llm: bool = True,
+    exclusions: tuple[set[str], set[str]] = (set(), set()),
 ) -> tuple[int | None, str, str]:
     identity, _label = extract_story_identity(raw_text)
-    candidates = _recent_story_candidates(conn, received_at)
+    candidates = _recent_story_candidates(conn, received_at, exclusions=exclusions)
     use_llm = allow_llm and _llm_dedup_allowed(received_at)
 
     if identity:
@@ -424,6 +470,8 @@ def dedup_pending(conn, cursor: int = 0, run_id: str = "manual") -> int:
         channel_config = load_config()
     except Exception:
         channel_config = None
+    exclusions = digest_exclusions(channel_config)
+    hidden_groups, hidden_channels = exclusions
     rows = conn.execute(
         """
         SELECT id, source_id, group_name, raw_text, received_at
@@ -438,13 +486,17 @@ def dedup_pending(conn, cursor: int = 0, run_id: str = "manual") -> int:
         (cursor,),
     ).fetchall()
     for msg_id, source_id, group_name, raw_text, received_at in rows:
+        if group_name in hidden_groups or str(source_id) in hidden_channels:
+            _mark_apart(conn, msg_id, run_id)
+            cursor = msg_id
+            continue
         existing_event = conn.execute(
             "SELECT story_id FROM story_events WHERE msg_id = ?", (msg_id,)
         ).fetchone()
         if not existing_event:
             allow_llm = _channel_allows_llm(channel_config, source_id, group_name or "")
             story_id, kind, story_key = _choose_story(
-                conn, raw_text, received_at, allow_llm=allow_llm
+                conn, raw_text, received_at, allow_llm=allow_llm, exclusions=exclusions
             )
             if story_id is None:
                 story_id = conn.execute(
@@ -545,6 +597,7 @@ def _hfs_prompt(rows: list[tuple]) -> str:
 def score_pending(conn, cursor: int = 0, run_id: str = "manual") -> int:
     """Score only each story's first message, in durable batches of about 20."""
     config = load_config()
+    hidden_groups, hidden_channels = digest_exclusions(config)
     rows = conn.execute(
         """
         SELECT m.id, m.source_id, m.source_name, m.group_name, m.type, m.raw_text,
@@ -570,6 +623,10 @@ def score_pending(conn, cursor: int = 0, run_id: str = "manual") -> int:
         msg_id, source_id, _source_name, group_name, _type, raw_text, processed, verdict, kind = row
         if processed or verdict == "DEDUP":
             _record_step(conn, msg_id, "score", run_id)
+            cursor = msg_id
+            continue
+        if group_name in hidden_groups or str(source_id) in hidden_channels:
+            _mark_apart(conn, msg_id, run_id)
             cursor = msg_id
             continue
         filter_config = _channel_filter(config, source_id, group_name or "")

@@ -242,6 +242,9 @@ def signals(group: str | None = None, confidence: str | None = None,
     since_hours = max(1, min(int(since_hours), 24 * 365))
     limit = max(1, min(int(limit), 500))
     cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=since_hours)
+    hidden, hidden_params = processor.digest_filter_sql(
+        processor.digest_exclusions(ingest.load_config())
+    )
     conn = briefing.get_db()
     try:
         q = """
@@ -257,7 +260,8 @@ def signals(group: str | None = None, confidence: str | None = None,
               AND m.signal >= ?
               AND m.received_at > ?
         """
-        params: list = [int(min_signal), cutoff]
+        params: list = [int(min_signal), cutoff, *hidden_params]
+        q += hidden
         if group:
             q += " AND m.group_name = ?"
             params.append(group)
@@ -277,26 +281,44 @@ def signals(group: str | None = None, confidence: str | None = None,
 
 @app.get("/stories", dependencies=[Depends(require_auth)])
 def stories(since: datetime, limit: int = 100):
-    """Return stories and their coverage/update timeline since an ISO timestamp."""
+    """Return stories and their coverage/update timeline since an ISO timestamp.
+
+    Events from ``digest: false`` groups are left out, and so is a story that has
+    no other events.
+    """
+    hidden, hidden_params = processor.digest_filter_sql(
+        processor.digest_exclusions(ingest.load_config())
+    )
+    # Count hidden events per story so LIMIT applies to the stories that remain.
+    visible = f"""
+        SELECT se.story_id,
+               COUNT(*) FILTER (WHERE TRUE{hidden}) AS shown,
+               COUNT(*) AS total
+        FROM story_events se JOIN messages m ON m.id = se.msg_id
+        GROUP BY se.story_id
+    """
     conn = briefing.get_db()
     try:
         story_rows = conn.execute(
-            """
-            SELECT id, key, first_seen::VARCHAR, last_seen::VARCHAR, n_coverage
-            FROM stories WHERE last_seen >= ? ORDER BY last_seen DESC LIMIT ?
+            f"""
+            SELECT s.id, s.key, s.first_seen::VARCHAR, s.last_seen::VARCHAR,
+                   s.n_coverage - COALESCE(v.total - v.shown, 0)
+            FROM stories s LEFT JOIN ({visible}) v ON v.story_id = s.id
+            WHERE s.last_seen >= ? AND (v.shown IS NULL OR v.shown > 0)
+            ORDER BY s.last_seen DESC LIMIT ?
             """,
-            (since, min(max(int(limit), 1), 500)),
+            (*hidden_params, since, min(max(int(limit), 1), 500)),
         ).fetchall()
         result = []
         for story_id, key, first_seen, last_seen, n_coverage in story_rows:
             events = conn.execute(
-                """
+                f"""
                 SELECT se.msg_id, se.kind, m.source_id, m.source_name,
                        m.received_at::VARCHAR
                 FROM story_events se JOIN messages m ON m.id = se.msg_id
-                WHERE se.story_id = ? ORDER BY m.received_at
+                WHERE se.story_id = ?{hidden} ORDER BY m.received_at
                 """,
-                (story_id,),
+                (story_id, *hidden_params),
             ).fetchall()
             result.append({
                 "id": story_id,
