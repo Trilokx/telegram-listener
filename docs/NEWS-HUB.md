@@ -1,11 +1,11 @@
 # News hub
 
-The listener and a few free sources are stored silently. One newsletter a day,
+The listener and a few free sources are stored silently. Up to three bulletins a day,
 and only what is really urgent, reaches the owner's private chat with a bot.
 Read the channels themselves in Telegram.
 
 ```text
-Telegram channels ─┐                                  ┌─ newsletter, once a day
+Telegram channels ─┐                                  ┌─ bulletin, three editions
 RSS / Atom         ├─ messages ─ stories (local match)─┼─ "Now" (off by default)
 Hacker News        │   (all kept)                      └─ search, REST API, intel-mcp
 Techmeme           │
@@ -17,11 +17,25 @@ Polymarket ────────┘
 - **Stories.** A message joins a story from the last 24 hours when it shares a
   link or its wording is close. Independent *origins* are counted, not channels:
   the same channel, link, named reporter or near-identical text is one origin.
-- **Newsletter.** At most `newsletter.points` (5), today's agenda and at most
-  `alpha.brief_lines` (3) signals that are hard or score at least
-  `alpha.brief_min_score`. One command chooses, sends and keeps a copy (below).
-  It is sent once a day, silently, without buttons. When the editor fails nothing
-  is sent: there is no shortened version.
+- **Editions.** `ochtend`, `middag` and `avond`, each sent at most once a day,
+  silently, without buttons. An edition covers what is new since the previous
+  one (at most 36 hours). When the editor fails nothing is sent.
+- **Contents.** At most `newsletter.points` (8) news points across the sections
+  of `brief.domains`, at most `alpha.brief_lines` (3) signals or prediction
+  markets, a price table, a short block with views from `opinion` groups and an
+  agenda for today, tomorrow and known closures. Signals and agenda are folded.
+- **Checks.** A point must name a candidate that was handed out; its numbers must
+  stand in that source and its link comes from the database. `candidates_per_source`
+  and `points_per_source` keep one channel from filling the bulletin.
+- **Views.** A group with `opinion: true` is never news and never an origin. Its
+  messages of the last `brief.voice_hours` (72) are offered for the views block,
+  with the date; a printed one is not offered again.
+- **Numbers from code.** Prices (`brief.prices_url`), trending themes
+  (`brief.themes_url`), attention (symbols more than two channels mention, price
+  symbols left out) and the agenda are not written by the model. Settled
+  prediction markets are left out; `agenda.only` keeps a source to the lines that
+  match a pattern.
+- **Layout.** A Telegram rich message; plain HTML when the Bot API refuses it.
 - **Newsletter sources.** `kind: newsletter` feeds are stored in full. They join
   no story, are never posted and count for nothing in "Now". The editor gets a
   shortened copy (`newsletter.letters`, `letters_per_source`, `letter_chars`),
@@ -50,21 +64,20 @@ Polymarket ────────┘
 
 ## Commands
 
-The daily newsletter, to run from any scheduler on the host:
+One edition, to run from any scheduler on the host:
 
 ```bash
 INTEL_API_TOKEN=... python3 scripts/editor_host.py \
-  --profile ~/private/profile.md --language English
+  --profile ~/private/profile.md --language English --uitgave avond
 ```
 
-It writes `<day>.json` (per point `what`, `why`, `link`, `belang` with `hoog` or
-`normaal`, and `uitzoeken`, filled for at most one point) and `<day>.txt` to
-`~/.local/state/telegram-listener/nieuwsbrief` (`--out`). Running it again the
-same day sends nothing and rewrites the copy.
+It writes `<day>-<edition>.json` (points, mood and views) and `.html` to
+`~/.local/state/telegram-listener/nieuwsbrief` (`--out`). Running the same edition
+again sends nothing and rewrites the copy.
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Sent, now or earlier today. |
+| 0 | Sent, now or earlier. |
 | 2 | API token or chat settings missing. |
 | 3 | The editor failed or gave nothing usable; nothing sent. |
 | 4 | Nothing to choose from. |
