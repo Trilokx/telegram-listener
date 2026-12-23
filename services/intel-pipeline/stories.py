@@ -45,6 +45,35 @@ def official_sources(config: dict) -> set[str]:
     }
 
 
+def now_excluded(config: dict) -> set[str]:
+    """Sources flagged ``now: false``: read and offered to the editor, but they
+    neither raise nor confirm a "Now" verdict."""
+    return {
+        f"src:{item['key']}" for item in (config or {}).get("sources") or []
+        if item.get("now") is False
+    } | {
+        str(channel["channel_id"])
+        for group in ((config or {}).get("groups") or {}).values()
+        for channel in (group or {}).get("channels") or []
+        if channel.get("now") is False
+    }
+
+
+def without_sources(story: dict, excluded: set[str]) -> dict | None:
+    """The story as told by the other sources, or None when there are none."""
+    messages = [m for m in story["messages"] if m["source_id"] not in excluded]
+    if len(messages) == len(story["messages"]):
+        return story
+    if not messages:
+        return None
+    return {
+        **story, "messages": messages, "headline": headline(messages[0]["text"]),
+        "sources": list(dict.fromkeys(m["source"] for m in messages)),
+        "origins": textmatch.count_origins(messages[:40]) if len(messages) > 1 else 1,
+        "first_seen": messages[0]["at"], "last_seen": messages[-1]["at"],
+    }
+
+
 def single_sources(config: dict) -> set[str]:
     """Sources whose stories earn a message without a second origin."""
     flagged = {

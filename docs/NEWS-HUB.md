@@ -37,6 +37,7 @@ Polymarket ────────┘
   at most `daily_cap` (3) a day are kept, crisis headlines excepted. Between
   `quiet_from` and `quiet_to` only crisis headlines go out; between `work_from`
   and `work_to` alerts arrive without sound (make them equal to switch that off).
+  A channel or source with `now: false` neither raises nor confirms an alert.
 - **Host feeds.** A source with `fetch: host` is for a publisher that refuses the
   container: the daily command requests it from the host, with an honest
   User-Agent, and hands it in. A publisher that refuses that too stays off.

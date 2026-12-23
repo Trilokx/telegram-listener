@@ -260,6 +260,8 @@ def evaluate(conn, config: dict, current: list[dict], moves: list[dict],
     hub = hubconfig.settings(config)
     rules = hub["now"]
     official = stories.official_sources(config)
+    excluded = stories.now_excluded(config)
+    current = [kept for kept in (stories.without_sources(s, excluded) for s in current) if kept]
     for story in sorted(current, key=lambda s: s["first_seen"]):
         text = " ".join(m["text"][:500] for m in story["messages"][:8])
         event = fixed_event(story, official, rules, now)

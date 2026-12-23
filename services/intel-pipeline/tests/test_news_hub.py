@@ -623,3 +623,20 @@ def test_daily_command_reports_an_unreachable_pipeline(monkeypatch, tmp_path):
     editor = script("editor_host")
     monkeypatch.setenv("INTEL_API_TOKEN", "t")
     assert editor.main(["--api", "http://127.0.0.1:1", "--out", str(tmp_path)]) == 5
+
+
+def test_a_source_kept_out_of_now_neither_raises_nor_confirms(path):
+    reports = (
+        ("-1001", "Missile strike hits the northern harbour district"),
+        ("-1002", "Northern harbour district hit by missile strike, witnesses say", 4),
+        ("-1003", "Missile strike hits northern harbour district, video shows - EXAMPLE TV", 3))
+    seeded(path, *reports)
+    config = {**CONFIG, "groups": {"world": {"channels": [
+        {"channel_id": -1003, "name": "busy", "now": False}]}}}
+    conn = duckdb.connect(path)
+    found = stories.load(conn, config, NOW - timedelta(days=1))
+    alerts.evaluate(conn, config, found, [], NOW)
+    assert conn.execute("SELECT count(*) FROM alert_log WHERE decision = 'would_alert'").fetchone()[0] == 0
+    assert found[0]["origins"] == 3  # still counted for reading
+    alerts.evaluate(conn, CONFIG, found, [], NOW)
+    assert conn.execute("SELECT count(*) FROM alert_log WHERE decision = 'would_alert'").fetchone()[0] == 1
