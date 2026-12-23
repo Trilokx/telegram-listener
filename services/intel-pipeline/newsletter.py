@@ -396,7 +396,9 @@ def send(conn_factory, config: dict, delivery, edition: str | None = None,
         finally:
             conn.close()
     if found["sent"]:
-        return {**found, "status": "already_sent"}
+        # Without a message id it is being sent now, or nobody knows whether it arrived.
+        status = "already_sent" if found["message_id"] is not None else "send_unknown"
+        return {**found, "status": status}
     if not found["points"] and not found["insights"]:
         return {**found, "status": "no_selection"}
     if delivery is None:
@@ -409,9 +411,12 @@ def send(conn_factory, config: dict, delivery, edition: str | None = None,
             doc = document(conn, config, key, {k: found[k] for k in
                            ("summary", "points", "mood", "insights")}, market, now)
             rich, plain = brief.render(doc, rich=True), brief.render(doc, rich=False)
-            if conn.execute(f"SELECT 1 FROM newsletters WHERE day = ? AND {DELIVERED}",
-                            (key,)).fetchone():
-                return {**found, "status": "already_sent"}
+            claimed = conn.execute(
+                f"SELECT chat_message_id FROM newsletters WHERE day = ? AND {DELIVERED}",
+                (key,)).fetchone()
+            if claimed:
+                status = "already_sent" if claimed[0] is not None else "send_unknown"
+                return {**found, "status": status}
             # Claimed before sending, so a second run cannot send it again.
             conn.execute("INSERT OR REPLACE INTO newsletters VALUES (?, ?, NULL, 'daily', ?, ?)",
                          (key, now, rich, json.dumps([p["story_id"] for p in found["points"]])))
@@ -422,6 +427,10 @@ def send(conn_factory, config: dict, delivery, edition: str | None = None,
         conn = conn_factory()
         try:
             if message_id is None:
+                # The claim goes only when the message certainly did not arrive; a second
+                # send after a time-out could deliver the same bulletin twice.
+                if not getattr(getattr(delivery, "api", None), "refused", False):
+                    return {**found, "status": "send_unknown"}
                 conn.execute("DELETE FROM newsletters WHERE day = ?", (key,))
                 return {**found, "status": "send_failed"}
             conn.execute("UPDATE newsletters SET chat_message_id = ? WHERE day = ?",

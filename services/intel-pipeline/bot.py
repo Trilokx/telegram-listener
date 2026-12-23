@@ -15,7 +15,8 @@ log = logging.getLogger("intel-pipeline.bot")
 class BotApi:
     def __init__(self, token: str) -> None:
         self._base = f"https://api.telegram.org/bot{token}/"
-        # True when the last call reached Telegram and was turned down.
+        # True when the last message certainly did not arrive: Telegram turned it
+        # down, or no connection was made. After any other failure nobody knows.
         self.refused = False
 
     def call(self, method: str, **payload):
@@ -23,6 +24,7 @@ class BotApi:
         try:
             data = httpx.post(self._base + method, json=payload, timeout=20).json()
         except Exception as exc:
+            self.refused = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
             log.warning("Bot API %s failed (%s)", method, type(exc).__name__)
             return None
         if not data.get("ok"):

@@ -90,7 +90,8 @@ again sends nothing and rewrites the copy.
 | 3 | The editor failed or gave nothing usable; nothing sent. |
 | 4 | Nothing to choose from. |
 | 5 | Pipeline unreachable. |
-| 6 | Sending failed; run again. |
+| 6 | Sending failed and nothing arrived; run again. |
+| 7 | Unknown whether it arrived; look in the chat. It is not sent again. |
 
 Searching what came in, read only:
 

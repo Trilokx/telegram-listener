@@ -4,6 +4,7 @@ import importlib.util
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import duckdb
 import pytest
@@ -80,8 +81,9 @@ class Outbox:
     def send_rich(self, rich, plain, *, silent):
         return self.send(rich, silent=silent)
 
-    def __init__(self, fails=False):
+    def __init__(self, fails=False, arrived_unknown=False):
         self.sent, self.fails = [], fails
+        self.api = SimpleNamespace(refused=not arrived_unknown)
 
     def send(self, text, *, silent):
         if self.fails:
@@ -268,6 +270,28 @@ def test_each_edition_is_sent_once_and_silently(path):
     # The next edition starts where this one ended.
     conn = duckdb.connect(path)
     assert newsletter.editor_job(conn, CONFIG, "avond", NOW + timedelta(hours=6)) is None
+
+
+def test_a_bulletin_that_may_have_arrived_is_never_sent_again(path):
+    seeded(path, ("-1001", BRIDGE + " https://example.org/b", 600))
+    assert chosen(path) == 1
+    assert bulletin(path, Outbox(fails=True, arrived_unknown=True))["status"] == "send_unknown"
+    outbox = Outbox()
+    assert bulletin(path, outbox, NOW + timedelta(minutes=5))["status"] == "send_unknown"
+    assert outbox.sent == []
+
+
+def test_a_message_that_never_left_counts_as_not_delivered(monkeypatch):
+    def fail(exc):
+        def post(*_args, **_kwargs):
+            raise exc("x")
+        return post
+
+    api = bot.BotApi("t")
+    monkeypatch.setattr(bot.httpx, "post", fail(bot.httpx.ConnectError))
+    assert api.call("sendMessage") is None and api.refused
+    monkeypatch.setattr(bot.httpx, "post", fail(bot.httpx.ReadTimeout))
+    assert api.call("sendMessage") is None and not api.refused
 
 
 def test_a_bulletin_the_old_version_never_delivered_does_not_block(path):
@@ -688,7 +712,7 @@ def fake_pipeline(monkeypatch, tmp_path, editor, *, points, job=True):
     state = {"sent": False, "points": [], "sends": 0, "prompts": 0}
 
 
-    def api(_base, _token, path, body=None):
+    def api(_base, _token, path, body=None, timeout=30):
         path = path.split("?")[0]
         if path == "/newsletter/current":
             return {"day": "2026-03-04-avond", "sent": state["sent"], "points": state["points"],
@@ -736,6 +760,20 @@ def test_daily_command_sends_nothing_when_the_editor_fails(monkeypatch, tmp_path
     state, argv = fake_pipeline(monkeypatch, tmp_path, editor, points=points, job=job)
     assert editor.main(argv) == code
     assert state["sends"] == 0 and not list((tmp_path / "letters").glob("*.html"))
+
+
+def test_daily_command_reports_an_unknown_outcome(monkeypatch, tmp_path):
+    editor = script("editor_host")
+    state, argv = fake_pipeline(monkeypatch, tmp_path, editor, points=[{"story_id": 1, "what": "A"}])
+    answer = editor.api
+
+    def lost(base, token, path, body=None, timeout=30):
+        if path.startswith("/newsletter/send"):
+            raise TimeoutError
+        return answer(base, token, path, body)
+
+    monkeypatch.setattr(editor, "api", lost)
+    assert editor.main(argv) == 7
 
 
 def test_daily_command_reports_an_unreachable_pipeline(monkeypatch, tmp_path):

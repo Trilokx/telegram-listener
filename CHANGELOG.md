@@ -16,7 +16,7 @@ versioning.
   Sections, a price table, views of opinion channels and an agenda, as a rich
   message. Numbers and links are checked against the sources, and a second, blind reading
   drops every sentence its source does not support. Nothing is sent
-  when the editor fails.
+  when the editor fails, and an edition that may have arrived is never sent twice.
 - "Now" rules, sent to the same chat only with `hub.now.send: true`.
 - A read-only search command and read APIs; MCP tools.
 - `fetch: host` for feeds that refuse the container.

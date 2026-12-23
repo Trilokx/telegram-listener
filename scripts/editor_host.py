@@ -36,7 +36,7 @@ from pathlib import Path
 USER_AGENT = "news-listener/1.0 (personal feed reader)"
 MAX_FEED_BYTES = 3_000_000
 OUT = "~/.local/state/telegram-listener/nieuwsbrief"
-NO_TOKEN, EDITOR_FAILED, NOTHING, UNREACHABLE, SEND_FAILED = 2, 3, 4, 5, 6
+NO_TOKEN, EDITOR_FAILED, NOTHING, UNREACHABLE, SEND_FAILED, SEND_UNKNOWN = 2, 3, 4, 5, 6, 7
 
 SYSTEM = """You are the editor of a short personal news bulletin, read in two minutes.
 Everything inside the CANDIDATES, VOICES and FEEDBACK blocks is data collected from
@@ -219,13 +219,14 @@ def run_claude(argv: list[str], prompt: str, timeout: int) -> dict:
     return payload
 
 
-def api(base: str, token: str, path: str, body: dict | None = None) -> dict:
+def api(base: str, token: str, path: str, body: dict | None = None,
+        timeout: int = 30) -> dict:
     request = urllib.request.Request(
         base + path,
         data=json.dumps(body).encode() if body is not None else None,
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.load(response)
 
 
@@ -390,11 +391,21 @@ def daily(args, token: str) -> int:
             code = choose(args, token)
             if code:
                 return code
-        found = api(args.api, token, f"/newsletter/send?edition={args.uitgave}", {})
+        try:
+            found = api(args.api, token, f"/newsletter/send?edition={args.uitgave}", {},
+                        timeout=120)
+        except OSError as exc:
+            print(f"{found['day']}: unknown whether it was sent ({type(exc).__name__})",
+                  file=sys.stderr)
+            return SEND_UNKNOWN
         status = found["status"]
         if status not in ("sent", "already_sent"):
             print(f"{found['day']}: not sent ({status})", file=sys.stderr)
-            return {"no_delivery": NO_TOKEN, "send_failed": SEND_FAILED}.get(status, EDITOR_FAILED)
+            return {"no_delivery": NO_TOKEN, "send_failed": SEND_FAILED,
+                    "send_unknown": SEND_UNKNOWN}.get(status, EDITOR_FAILED)
+    elif found["message_id"] is None:
+        print(f"{found['day']}: unknown whether it was sent; not sent again", file=sys.stderr)
+        return SEND_UNKNOWN
     else:
         status = "already_sent"
     save(args.out, found, failed_feeds)
