@@ -16,6 +16,16 @@ versioning.
   fallback.
 - "Now" rules in shadow only: logged, never sent.
 - Bot controls for one configured user; read APIs and MCP tools.
+- `kind: newsletter` sources: stored in full, offered only to the editor, never
+  posted and never counted as an origin. At most one point about work.
+- Opt-in signals (`hub.alpha`): filings, insider purchases, transaction reports,
+  hacks, supply changes, listings, positions, large prediction-market trades,
+  agenda and results; offered quietly in their own topic with a daily cap, and
+  measured against a benchmark after 1 hour, 24 hours and 7 days.
+- Routine "bug fixes" releases, look-back press releases and markets about post
+  counts are not published; channel footers are stripped from headlines.
+- Wider "Now" word list, and a lower channel bar for grave headlines.
+- New dependency: pypdf, to read transaction reports.
 
 ### Behaviour changes
 

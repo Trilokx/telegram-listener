@@ -202,6 +202,12 @@ def latest_newsletter() -> dict:
 
 
 @mcp.tool()
+def early_signals(since_hours: int = 48) -> dict:
+    """Early, checkable signals with source and certainty, and how earlier ones did."""
+    return clients.ip_hub("signals", since_hours=since_hours)
+
+
+@mcp.tool()
 def now_shadow_log(limit: int = 100) -> dict:
     """What the Now rules would have reported or rejected. Nothing is sent."""
     return clients.ip_hub("alerts", limit=limit)

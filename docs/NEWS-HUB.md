@@ -24,6 +24,11 @@ Polymarket ────────┘
   (09:00; weekends, Dutch public holidays and `extra_free_days`). If the host
   editor has delivered a selection it is used, otherwise a rules version. Broken
   and unusually quiet sources are listed at the bottom.
+- **Newsletter sources.** `kind: newsletter` feeds are stored in full. They join
+  no story, are never posted and count for nothing in "Now". The editor gets a
+  shortened copy (`newsletter.letters`, `letters_per_source`, `letter_chars`),
+  takes out the concrete point and links to the piece. `work_points` (default 1)
+  caps points about work and running a business (`work_groups`, `work_focus`).
 - **Now.** Official fixed events, several channels with independent origins, and
   price shocks confirmed by news are written to the `alert_log` table with what
   would have happened (sound, silent, suppressed) and what was rejected. There
@@ -37,6 +42,18 @@ Polymarket ────────┘
   newsletter editor is the Claude CLI on the host, on your subscription, with no
   tools; source text is passed as data and only existing story ids and links are
   accepted back. Keep paid "extra usage" off on the account.
+
+## Signals
+
+`hub.alpha` is off by default. Each entry under `hub.alpha.sources` names an
+`adapter` (`alpha_sources.ADAPTERS`), `enabled`, `interval_minutes` and the
+addresses it reads; no address is built into the code. Read each source's terms
+before switching it on. Each signal is offered once, with the time it happened
+and was seen, one sentence with the number, its source and its certainty, at
+most `daily_cap` a day and silently. The newsletter adds today's agenda, at most
+`brief_lines` signals and, once a week, how each kind has done; below twenty
+observations no conclusion is drawn. No model is involved and nothing is advice.
+Wording can be replaced under `hub.alpha.texts`.
 
 ## Configuration
 
@@ -52,6 +69,7 @@ and `services/intel-pipeline/hubconfig.py` for every key and its default.
 | `TELEGRAM_BOT_TOKEN` | A bot of its own: it polls for button presses. |
 | `TELEGRAM_HUB_CHAT_ID` | The private forum group. |
 | `TELEGRAM_OWNER_ID` | The only user the bot obeys. |
+| `SEC_CONTACT_EMAIL` | Contact address for sources that require one in the User-Agent. |
 
 With `hub.enabled: true` the older scheduled briefings and alerts do not run.
 

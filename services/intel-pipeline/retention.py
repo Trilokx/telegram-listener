@@ -234,7 +234,8 @@ def run_cleanup(conn=None, now: datetime | None = None, config: dict | None = No
         cutoff = days_ago(retention["stories_days"])
         for table, column in (("newsletters", "sent_at"), ("editor_picks", "created_at"),
                               ("alert_log", "at"), ("investigations", "requested_at"),
-                              ("mutes", "until")):
+                              ("mutes", "until"), ("alpha_signals", "seen_at"),
+                              ("agenda", "at")):
             db.execute(f"DELETE FROM {table} WHERE {column} < ?", (cutoff,))
         db.execute("DELETE FROM story_posts WHERE story_id NOT IN (SELECT id FROM stories)")
         db.execute("DELETE FROM polymarket_events WHERE updated_at < ?", (days_ago(7),))

@@ -8,6 +8,7 @@ import time
 from datetime import timedelta
 
 import alerts
+import alpha
 import bot
 import briefing
 import hubconfig
@@ -37,6 +38,22 @@ def _delivery():
 
 def collect() -> dict:
     return sources.collect(briefing.get_db, config())
+
+
+def signals() -> dict:
+    """Collect signals, measure what has become due and offer the strongest."""
+    current_config = config()
+    report = alpha.collect(briefing.get_db, current_config)
+    alpha.measure(briefing.get_db, current_config)
+    with storage.LOCK:
+        conn = briefing.get_db()
+        try:
+            alpha.judge_hard(conn, current_config)
+        finally:
+            conn.close()
+    delivery = _delivery()
+    posted = alpha.publish(briefing.get_db, current_config, delivery) if delivery else 0
+    return {"sources": report, "posted": posted}
 
 
 def process() -> dict:

@@ -108,6 +108,8 @@ services:
       # News hub (docs/NEWS-HUB.md): private group and the only user the bot obeys.
       TELEGRAM_HUB_CHAT_ID: ${TELEGRAM_HUB_CHAT_ID:-}
       TELEGRAM_OWNER_ID: ${TELEGRAM_OWNER_ID:-}
+      # Contact address that some official sources require in the User-Agent.
+      SEC_CONTACT_EMAIL: ${SEC_CONTACT_EMAIL:-}
       LLM_DAILY_BUDGET_USD: ${LLM_DAILY_BUDGET_USD:-0.05}
       LLM_SCORE_STOP_USD: ${LLM_SCORE_STOP_USD:-0.045}
       INTEL_DEDUP_LLM_HOURS: ${INTEL_DEDUP_LLM_HOURS:-48}

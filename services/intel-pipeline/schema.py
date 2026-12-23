@@ -175,7 +175,7 @@ def migrate(conn) -> None:
             last_error VARCHAR, failures INTEGER, next_due TIMESTAMP)""",
         """polymarket_events (event_id VARCHAR PRIMARY KEY, title VARCHAR, category VARCHAR,
             volume24h DOUBLE, price DOUBLE, change24h DOUBLE, low_priority BOOLEAN,
-            url VARCHAR, updated_at TIMESTAMP)""",
+            url VARCHAR, updated_at TIMESTAMP, question VARCHAR)""",
         """story_posts (story_id BIGINT PRIMARY KEY, topic VARCHAR, chat_message_id BIGINT,
             content_hash VARCHAR, posted_at TIMESTAMP, updated_at TIMESTAMP)""",
         """newsletters (day VARCHAR PRIMARY KEY, sent_at TIMESTAMP, chat_message_id BIGINT,
@@ -187,8 +187,25 @@ def migrate(conn) -> None:
         """alert_log (story_id BIGINT, rule VARCHAR, decision VARCHAR, reason VARCHAR,
             delivery VARCHAR, headline VARCHAR, at TIMESTAMP)""",
         "hub_state (key VARCHAR PRIMARY KEY, value VARCHAR)",
+        """alpha_state (source VARCHAR PRIMARY KEY, state VARCHAR, next_due TIMESTAMP,
+            failures INTEGER, last_error VARCHAR, last_success TIMESTAMP)""",
+        "agenda (key VARCHAR PRIMARY KEY, at TIMESTAMP, title VARCHAR, forecast VARCHAR, "
+        "previous VARCHAR, source VARCHAR)",
     ):
         conn.execute(f"CREATE TABLE IF NOT EXISTS {table}")
+
+    # Signals with the price when seen and later, next to a benchmark.
+    prices = ", ".join(
+        f"{kind}_{label} DOUBLE" for kind in ("price", "bench") for label in ("0", "1h", "24h", "7d")
+    )
+    conn.execute("CREATE SEQUENCE IF NOT EXISTS alpha_id_seq START 1")
+    conn.execute(
+        f"""CREATE TABLE IF NOT EXISTS alpha_signals (
+            id BIGINT PRIMARY KEY DEFAULT NEXTVAL('alpha_id_seq'), key VARCHAR UNIQUE,
+            kind VARCHAR, data VARCHAR, url VARCHAR, happened_at TIMESTAMP, seen_at TIMESTAMP,
+            certainty VARCHAR, asset VARCHAR, score DOUBLE, hard BOOLEAN, source VARCHAR,
+            posted_at TIMESTAMP, {prices})"""
+    )
 
     for index in (
         "idx_msg_source ON messages(source_id)",

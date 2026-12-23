@@ -10,6 +10,7 @@ import json
 import logging
 from datetime import datetime, timedelta
 
+import alpha
 import hubconfig
 import processor
 import sources
@@ -247,7 +248,9 @@ def compose(conn, config: dict, now: datetime | None = None) -> tuple[str, list[
     if radar:
         link = f" {radar['links'][0]}" if radar["links"] else ""
         lines += ["", f"{labels['radar']}: {radar['headline']}{link}"]
+    lines += alpha.brief(conn, config, _period_start(conn, now), now)
     state = sources.health(conn, config, now)
+    state["broken"] += alpha.broken(conn, config)
     if state["broken"]:
         lines += ["", f"{labels['sources_broken']}: " + ", ".join(
             f"{item['name']} ({item['error']})" for item in state["broken"])]

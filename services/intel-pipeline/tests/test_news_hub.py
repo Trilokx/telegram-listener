@@ -369,7 +369,7 @@ def test_hub_replaces_the_jobs_that_could_notify(monkeypatch):
     monkeypatch.setattr(scheduler.hub, "enabled", lambda: True)
     monkeypatch.setattr(scheduler.hub, "start_bot", lambda: False)
     scheduler.start_scheduler()
-    assert set(jobs) == {"ingest", "collect", "process", "newsletter", "cleanup"}
+    assert set(jobs) == {"ingest", "collect", "process", "signals", "newsletter", "cleanup"}
 
 
 def test_long_retention_keeps_processing_checkpoints(path):

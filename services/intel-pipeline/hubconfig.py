@@ -7,12 +7,12 @@ from zoneinfo import ZoneInfo
 
 # Topics that exist besides the configured story topics: "now" stays in shadow and
 # "newsletter" holds the daily selection.
-FIXED_TOPICS = ("now", "newsletter")
+FIXED_TOPICS = ("now", "newsletter", "alpha")
 
 DEFAULTS = {
     "enabled": False,
     "timezone": "Europe/Amsterdam",
-    "fixed_topic_names": {"now": "Now", "newsletter": "Newsletter"},
+    "fixed_topic_names": {"now": "Now", "newsletter": "Newsletter", "alpha": "Alpha"},
     "labels": {
         "useful": "Useful",
         "noise": "Noise",
@@ -37,6 +37,16 @@ DEFAULTS = {
         "unknown_source": "Forward a channel post, or send a t.me link or an RSS/Atom link.",
         "not_joined": "I can only read channels this account has already joined.",
         "bad_link": "That link could not be read as a feed.",
+        "alpha": "Alpha",
+        "today": "Today",
+        "forecast": "forecast",
+        "previous": "previous",
+        "happened": "happened",
+        "seen": "seen",
+        "weekly": "Signals so far, per kind",
+        "too_few": "too few to conclude",
+        "better": "better than the benchmark",
+        "worse": "not better than the benchmark",
     },
     # Story topics, in display order. A story goes to the topic its message groups
     # map to, else to the one whose keywords it mentions, else to the first one.
@@ -113,6 +123,53 @@ DEFAULTS = {
         "price_symbols": {},
         "price_sigma": 5.0,
         "price_min_pct": 2.0,
+    },
+}
+
+
+# Early, checkable signals. Off until sources with their addresses are configured;
+# see docs/NEWS-HUB.md. Each template pair is (what happened, why it stands out).
+DEFAULTS["alpha"] = {
+    "enabled": False,
+    "daily_cap": 8,
+    "kind_cap": 3,
+    "max_age_hours": 24,
+    "brief_lines": 3,
+    "weekly_day": 0,
+    "sources": {},
+    # Jumps on the prediction markets that the sources block already follows.
+    "jumps": {"enabled": False, "min_change": 0.10, "min_volume": 100_000},
+    # "url" defaults to the price URL of the Now rules; shares carry a prefix there.
+    "prices": {"url": None, "benchmark": None, "share_prefix": "xyz:", "share_benchmark": None},
+    "texts": {
+        "words": {"official": "official", "confirmed": "confirmed", "single": "one source",
+                  "up": "up", "down": "down", "P": "bought", "S": "sold", "E": "swapped",
+                  "BUY": "bought", "SELL": "sold",
+                  "unknown": "unknown"},
+        "items": {"1.01": "material agreement", "1.03": "bankruptcy or receivership",
+                  "2.01": "acquisition or disposal", "4.02": "earlier accounts unreliable",
+                  "5.02": "change of directors or officers"},
+        "filing": ["{company} ({symbol}) filed a material event", "Reported: {items}"],
+        "insider": ["{buyer} bought {amount} of {symbol}",
+                    "Open-market purchase of {amount} by an insider, traded {traded}"],
+        "cluster": ["{buyers} insiders bought {symbol}",
+                    "{buyers} different buyers within 14 days, {amount} together"],
+        "trades": ["{member} reported {count} trades, largest: {side} {symbol}",
+                   "At least {amount}; reported {delay} days after the trade"],
+        "report": ["{member} filed a transaction report",
+                   "Filed {filed}; the document cannot be read automatically, delay unknown"],
+        "hack": ["{name} lost {amount} in a hack", "Loss of {amount}, method: {technique}"],
+        "supply": ["{coin} supply went {way} by {amount}",
+                   "A one-day change above {limit} is rare for this coin"],
+        "listing": ["New listing at {venue}: {title}", "First time on this venue's list"],
+        "delisting": ["Removal at {venue}: {title}", "It will no longer be offered there"],
+        "position": ["Large shift in speculative {market} positions",
+                     "Net {change} contracts in a week (typical: {typical}), now {net}"],
+        "bet": ["{amount} trade on: {title}", "{side} {outcome} at {price}"],
+        "jump": ["Prediction market moved: {title}",
+                 "{before} to {after} in 24 hours, {volume} traded"],
+        "auction": ["Result of the {term} auction", "Yield {yield}, bid-to-cover {cover}"],
+        "figure": ["{name} {period}: {value}", "Previous: {previous}"],
     },
 }
 

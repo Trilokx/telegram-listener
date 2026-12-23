@@ -41,6 +41,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+import alpha
 import bot
 import briefing
 import durable
@@ -415,7 +416,7 @@ def briefing_for(group: str, hours: int = 2):
 @app.post("/run/{step}", dependencies=[Depends(require_auth)])
 def run_step(step: str):
     """Trigger a step manually: ingest | classify | morning | evening | alert | cleanup,
-    or with the hub enabled: collect | process | newsletter | setup-topics."""
+    or with the hub enabled: collect | process | signals | newsletter | setup-topics."""
     if step in {"morning", "evening", "alert"} and hub.enabled():
         raise HTTPException(status_code=409, detail="replaced by the news hub")
     match step:
@@ -423,6 +424,8 @@ def run_step(step: str):
             return {"step": step, "sources": hub.collect()}
         case "process":
             return {"step": step, **hub.process()}
+        case "signals":
+            return {"step": step, **hub.signals()}
         case "newsletter":
             return {"step": step, "mode": hub.send_newsletter()}
         case "setup-topics":
@@ -548,6 +551,15 @@ def hub_alerts(limit: int = 100):
     return {"count": len(found), "alerts": found}
 
 
+@app.get("/hub/signals", dependencies=[Depends(require_auth)])
+def hub_signals(since_hours: int = 48):
+    """Recent signals and how earlier ones have done against the benchmark."""
+    return _read(lambda conn, config: {
+        "signals": alpha.recent(conn, config, max(1, min(since_hours, 24 * 365))),
+        "review": alpha.review(conn),
+    })
+
+
 @app.get("/newsletter/editor-job", dependencies=[Depends(require_auth)])
 def editor_job():
     return {"job": _read(newsletter.editor_job)}
@@ -613,6 +625,7 @@ def _start_hub_jobs(sched):
     """The hub replaces the scoring, briefing and alert jobs: nothing here can ping."""
     sched.add_job(_safe(hub.collect, "collect"), trigger="interval", minutes=1, id="collect")
     sched.add_job(_safe(hub.process, "process"), trigger="interval", minutes=2, id="process")
+    sched.add_job(_safe(hub.signals, "signals"), trigger="interval", minutes=2, id="signals")
     sched.add_job(_safe(hub.send_newsletter, "newsletter"),
                   trigger="interval", minutes=1, id="newsletter")
     if processor.llm_enabled():

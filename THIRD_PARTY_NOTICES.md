@@ -15,6 +15,7 @@ licenses of the respective projects apply to their code and assets.
 | DuckDB | 1.1.3 | MIT | <https://github.com/duckdb/duckdb> |
 | PyYAML | 6.0.2 | MIT | <https://github.com/yaml/pyyaml> |
 | APScheduler | 3.10.4 | MIT | <https://github.com/agronholm/apscheduler> |
+| pypdf | 6.1.3 | BSD-3-Clause | <https://github.com/py-pdf/pypdf> |
 | MCP Python SDK | 1.2.0 | MIT | <https://github.com/modelcontextprotocol/python-sdk> |
 | Anthropic Python SDK | 0.39.0 | MIT | <https://github.com/anthropics/anthropic-sdk-python> |
 

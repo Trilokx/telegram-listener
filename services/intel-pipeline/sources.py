@@ -381,11 +381,11 @@ def store(conn, config: dict, source: dict, items: list[dict], now: datetime,
                 """
                 INSERT OR REPLACE INTO polymarket_events
                     (event_id, title, category, volume24h, price, change24h, low_priority,
-                     url, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     url, updated_at, question)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (row["id"], row["title"], row["category"], row["volume24h"], row["price"],
-                 row["change"], row["low_priority"], row["url"], now),
+                 row["change"], row["low_priority"], row["url"], now, row["question"]),
             )
             # A jump is a reason to look for the cause, stored once per day and direction.
             if abs(row["change"]) >= 0.10 and row["price"] is not None and row["volume24h"] >= 10_000:
