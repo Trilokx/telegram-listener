@@ -184,9 +184,12 @@ def is_muted(story: dict, subjects: list[str]) -> bool:
 
 def search(conn, config: dict, *, since_hours: int = 24, topic: str | None = None,
            query: str | None = None, limit: int = 50) -> list[dict]:
-    """Stories for agents, newest ranked first, optionally filtered."""
+    """Stories for agents, highest score first, optionally filtered.
+
+    Agents are models, so ``llm_enabled: false`` material is left out.
+    """
     now = hubconfig.utcnow()
-    found = load(conn, config, now - timedelta(hours=since_hours))
+    found = [s for s in load(conn, config, now - timedelta(hours=since_hours)) if s["llm_allowed"]]
     if topic:
         found = [s for s in found if s["topic"] == topic]
     if query:

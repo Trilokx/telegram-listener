@@ -504,8 +504,11 @@ def hub_messages(since_hours: int = 24, q: str | None = None, source: str | None
             params += [source, source]
         sql += " ORDER BY COALESCE(m.published_at, m.received_at) DESC LIMIT ?"
         params.append(max(1, min(limit, 500)))
-        return _rows(conn, sql, params, ("id", "source_id", "source_name", "group_name",
+        rows = _rows(conn, sql, params, ("id", "source_id", "source_name", "group_name",
                                          "text", "url", "published_at"))
+        # Agents are models: llm_enabled: false sources stay out.
+        return [row for row in rows if processor._channel_allows_llm(
+            config, row["source_id"], row["group_name"] or "")]
     found = _read(query)
     return {"count": len(found), "messages": found}
 

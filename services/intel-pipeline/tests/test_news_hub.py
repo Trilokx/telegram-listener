@@ -407,3 +407,16 @@ def test_config_decides_until_the_reader_switches(path):
     assert bot.toggle(conn, "src:paper") is False
     sources.sync(conn, on)
     assert sources.disabled_ids(conn) == {"src:paper"}
+
+
+def test_agents_do_not_see_sources_closed_to_models(path, monkeypatch):
+    closed = {**CONFIG, "groups": {"world": {"llm_enabled": False, "channels": []}}}
+    monkeypatch.setattr(scheduler.ingest, "load_config", lambda: closed)
+    monkeypatch.setattr(scheduler.briefing, "get_db", factory(path))
+    monkeypatch.setattr(hubconfig, "utcnow", lambda: NOW)
+    seeded(path, ("-1001", BRIDGE))
+    assert scheduler.hub_messages()["count"] == 0
+    assert scheduler.hub_stories()["count"] == 0
+    monkeypatch.setattr(scheduler.ingest, "load_config", lambda: CONFIG)
+    assert scheduler.hub_messages()["count"] == 1
+    assert scheduler.hub_stories()["count"] == 1
