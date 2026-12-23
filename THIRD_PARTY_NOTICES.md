@@ -15,12 +15,19 @@ licenses of the respective projects apply to their code and assets.
 | DuckDB | 1.1.3 | MIT | <https://github.com/duckdb/duckdb> |
 | PyYAML | 6.0.2 | MIT | <https://github.com/yaml/pyyaml> |
 | APScheduler | 3.10.4 | MIT | <https://github.com/agronholm/apscheduler> |
+| pypdf | 6.1.3 | BSD-3-Clause | <https://github.com/py-pdf/pypdf> |
 | MCP Python SDK | 1.2.0 | MIT | <https://github.com/modelcontextprotocol/python-sdk> |
 | Anthropic Python SDK | 0.39.0 | MIT | <https://github.com/anthropics/anthropic-sdk-python> |
 
 Dependencies are installed at build or test time from the pinned versions in
 `services/*/requirements.txt`; their full license texts are shipped in the
 corresponding packages.
+
+## Adapted code
+
+The Hacker News, Techmeme and Polymarket field mappings in
+`services/intel-pipeline/sources.py` follow the connectors of
+[omni-scraper-mcp](https://github.com/Trilokx/omni-scraper-mcp) (MIT).
 
 ## Fonts, icons and media
 

@@ -194,7 +194,10 @@ def run_cleanup(conn=None, now: datetime | None = None, config: dict | None = No
         db.execute(
             "DELETE FROM message_steps WHERE completed_at < ? "
             "OR msg_id NOT IN (SELECT id FROM messages)",
-            (days_ago(retention["message_steps_days"]),),
+            # A message that loses its checkpoints would be processed again, so
+            # they are kept at least as long as the longest message retention.
+            (days_ago(max(retention["message_steps_days"], retention["messages_days"],
+                          *per_group.values())),),
         )
         result["message_steps_deleted"] = before - _count(db, "message_steps")
 
@@ -226,6 +229,16 @@ def run_cleanup(conn=None, now: datetime | None = None, config: dict | None = No
             db.execute("SELECT COUNT(*) FROM llm_usage WHERE response_text IS NOT NULL").fetchone()[0]
         )
         result["llm_usage_response_text_cleared"] = non_null_before - non_null_after
+
+        # 9. News hub records follow their stories; the logs follow story retention.
+        cutoff = days_ago(retention["stories_days"])
+        for table, column in (("newsletters", "sent_at"), ("editor_picks", "created_at"),
+                              ("alert_log", "at"), ("investigations", "requested_at"),
+                              ("mutes", "until"), ("alpha_signals", "seen_at"),
+                              ("agenda", "at")):
+            db.execute(f"DELETE FROM {table} WHERE {column} < ?", (cutoff,))
+        db.execute("DELETE FROM story_posts WHERE story_id NOT IN (SELECT id FROM stories)")
+        db.execute("DELETE FROM polymarket_events WHERE updated_at < ?", (days_ago(7),))
 
         db.commit()
     finally:

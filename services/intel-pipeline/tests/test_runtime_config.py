@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def _valid_env():
     return {
+        "INTEL_LLM_ENABLED": "true",
         "OPENROUTER_API_KEY": "test-key",
         "OPENROUTER_JEV_MODEL": "test/model",
         "INTEL_API_TOKEN": "intel-token",
@@ -22,7 +23,7 @@ def _valid_env():
 
 def test_missing_required_env_vars_are_reported():
     with pytest.raises(RuntimeError) as excinfo:
-        validate_runtime_env({})
+        validate_runtime_env({"INTEL_LLM_ENABLED": "true"})
     message = str(excinfo.value)
     for name in ("OPENROUTER_API_KEY", "OPENROUTER_JEV_MODEL", "INTEL_API_TOKEN", "GATEWAY_API_TOKEN"):
         assert name in message

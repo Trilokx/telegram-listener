@@ -6,6 +6,38 @@ versioning.
 
 ## [Unreleased]
 
+### News hub (opt-in, `hub.enabled`)
+
+- RSS/Atom, Hacker News, Techmeme and Polymarket sources next to Telegram, each
+  with its own interval, time-out, back-off and last success.
+- Stories grouped locally, without a model; independent origins are counted.
+- One silent message per story in a forum topic of a private group, edited on
+  updates; a daily newsletter chosen by the Claude CLI on the host, with a rules
+  fallback.
+- "Now" rules in shadow only: logged, never sent.
+- Bot controls for one configured user; read APIs and MCP tools.
+- `kind: newsletter` sources: stored in full, offered only to the editor, never
+  posted and never counted as an origin. At most one point about work.
+- Opt-in signals (`hub.alpha`): filings, insider purchases, transaction reports,
+  hacks, supply changes, listings, positions, large prediction-market trades,
+  agenda and results; offered quietly in their own topic with a daily cap, and
+  measured against a benchmark after 1 hour, 24 hours and 7 days.
+- Routine "bug fixes" releases, look-back press releases and markets about post
+  counts are not published; channel footers are stripped from headlines.
+- Wider "Now" word list, and a lower channel bar for grave headlines.
+- New dependency: pypdf, to read transaction reports.
+
+### Behaviour changes
+
+- The paid OpenRouter model is **off** unless `INTEL_LLM_ENABLED=true`, and has a
+  monthly ceiling (`LLM_MONTHLY_BUDGET_USD`, default 1.00).
+- Ingest stores every non-empty message except `keywords_banned` matches; the
+  other channel filters apply at selection time. Text is kept up to 4096
+  characters.
+- Messages join a story by shared link or similar wording, also without a model.
+- Message checkpoints are kept at least as long as messages.
+- HTTP request logging is silenced: Bot API URLs contain the token.
+
 ### Changed
 
 - Runtime data moved out of the checkout to `TL_RUNTIME_DIR` (default
@@ -16,6 +48,14 @@ versioning.
 - The pipeline no longer creates a missing database on start; a first install
   needs `scripts/init_runtime.sh --new-database`.
 - `skip_backlog.py` marks unprocessed messages as handled without model calls.
+
+### Fixed
+
+- A group with `digest: false` is now stored only: its messages are marked
+  `APART` without model calls and are left out of stories, `/signals`,
+  briefings and alerts.
+- A missing `TELEGRAM_BRIEFING_CHAT_ID` skips briefing delivery with a warning
+  instead of failing the scheduled job.
 
 ### Added
 
