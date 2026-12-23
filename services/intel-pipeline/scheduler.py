@@ -457,7 +457,7 @@ def run_step(step: str):
 
 class EditorResult(BaseModel):
     day: str
-    points: list
+    picks: dict
 
 
 class FeedBody(BaseModel):
@@ -594,19 +594,22 @@ def hub_signals(since_hours: int = 48):
     })
 
 
+Edition = Optional[Literal["ochtend", "middag", "avond"]]
+
+
 @app.get("/newsletter/current", dependencies=[Depends(require_auth)])
-def newsletter_current():
-    return _read(newsletter.current)
+def newsletter_current(edition: Edition = None):
+    return _read(lambda conn, config: newsletter.current(conn, config, edition))
 
 
 @app.post("/newsletter/send", dependencies=[Depends(require_auth)])
-def newsletter_send():
-    return hub.send_newsletter()
+def newsletter_send(edition: Edition = None):
+    return hub.send_newsletter(edition)
 
 
 @app.get("/newsletter/editor-job", dependencies=[Depends(require_auth)])
-def editor_job():
-    return {"job": _read(newsletter.editor_job)}
+def editor_job(edition: Edition = None):
+    return {"job": _read(lambda conn, config: newsletter.editor_job(conn, config, edition))}
 
 
 @app.post("/newsletter/editor-result", dependencies=[Depends(require_auth)])
@@ -614,7 +617,7 @@ def editor_result(payload: EditorResult):
     with storage.LOCK:
         try:
             kept = _read(lambda conn, config: newsletter.accept(
-                conn, config, payload.day, payload.points))
+                conn, config, payload.day, payload.picks))
         except ValueError as exc:
             raise HTTPException(422, str(exc))
     return {"kept": kept}

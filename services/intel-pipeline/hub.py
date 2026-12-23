@@ -114,5 +114,5 @@ def send_alerts(conn_factory, config: dict, delivery, now: datetime) -> int:
     return sent
 
 
-def send_newsletter() -> dict:
-    return newsletter.send(briefing.get_db, config(), bot.delivery_from_env())
+def send_newsletter(edition: str | None = None) -> dict:
+    return newsletter.send(briefing.get_db, config(), bot.delivery_from_env(), edition)

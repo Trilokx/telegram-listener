@@ -9,14 +9,53 @@ DEFAULTS = {
     "enabled": False,
     "timezone": "Europe/Amsterdam",
     "labels": {
-        "newsletter": "Newsletter",
         "now": "Now",
         "investigate": "Investigate",
-        "alpha": "Alpha",
-        "today": "Today",
-        "forecast": "forecast",
-        "previous": "previous",
+        "alpha": "Signals and markets",
+        "agenda": "Agenda",
+        "summary": "In short",
+        "message": "message",
+        "footer": "No advice.",
+        "attention": "Attention in our channels",
+        "channels": "channels",
+        "volume": "24-hour volume by theme",
+        "million": "million",
+        "columns": ["Name", "Price", "24 hours"],
+        "editions": {"ochtend": "Morning brief", "middag": "Midday brief", "avond": "Evening brief"},
+        "days": ["Today", "Tomorrow"],
+        "weekdays": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+        "months": ["January", "February", "March", "April", "May", "June", "July", "August",
+                   "September", "October", "November", "December"],
     },
+    # Layout and market data of the bulletin. No addresses are built in: a part
+    # without its address is left out.
+    "brief": {
+        "domains": {
+            "world": {"title": "World", "groups": ["world"]},
+            "markets": {"title": "Markets", "groups": ["macro", "markets"]},
+            "tech": {"title": "AI and tech", "groups": ["ai", "tech"]},
+        },
+        # The block with views from ``opinion`` groups follows this domain.
+        "voices_after": "markets",
+        "voices_title": "Voices",
+        "voice_hours": 24,
+        "decimal_comma": False,
+        "prices_url": None,
+        "prices_page": None,
+        "prices_name": "prices",
+        "mover_volume": 50_000_000,
+        "themes_url": None,
+        "themes_page": None,
+        "themes_name": "themes",
+        "market_move": 0.05,
+        "market_volume": 50_000,
+        "market_candidates": 6,
+        "skip_markets": [r"temperature", r"weather", r"box office", r"movie", r"tweets?\b",
+                         r"posts? from", r"price of", r"above \$", r"below \$", r"up or down",
+                         r"reach \$", r"hit \$", r"dip to", r"\bvs\.? "],
+    },
+    # What is coming: closures are entered by hand from the publisher's calendar.
+    "agenda": {"closures": [], "words": {}, "pages": {}},
     # Story topics. A story gets the topic its message groups map to, else the one
     # whose keywords it mentions, else the first one; the editor and agents see it.
     "topics": {
@@ -28,8 +67,9 @@ DEFAULTS = {
     "group_topics": {},
     "newsletter": {
         "extra_free_days": [],
-        "points": 5,
-        "candidates": 60,
+        "points": 8,
+        "candidates_per_domain": 22,
+        "story_chars": 500,
         # Newsletters offered to the editor, and how much of each.
         "letters": 15,
         "letters_per_source": 2,

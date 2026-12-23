@@ -10,6 +10,7 @@ import pytest
 
 import alerts
 import bot
+import brief
 import hub
 import hubconfig
 import newsletter
@@ -74,6 +75,9 @@ def seeded(path, *messages):
 
 
 class Outbox:
+    def send_rich(self, rich, plain, *, silent):
+        return self.send(rich, silent=silent)
+
     def __init__(self, fails=False):
         self.sent, self.fails = [], fails
 
@@ -188,67 +192,170 @@ def story_of(path):
     return story_id
 
 
-def test_newsletter_accepts_only_known_stories_and_one_thing_to_investigate(path):
-    seeded(path, ("-1001", BRIDGE + " https://example.org/bridge"),
-           ("-1002", "Grain harvest forecast raised sharply after a wet spring https://example.org/grain"))
+def point(story_id, what, **extra):
+    return {"story_id": story_id, "what": what, "why": "", "link": "", "domain": "world", **extra}
+
+
+def no_market(_config):
+    return {"prices": [], "themes": []}
+
+
+def bulletin(path, delivery, at=NOW, edition="middag"):
+    return newsletter.send(factory(path), CONFIG, delivery, edition, at, no_market)
+
+
+def test_the_editor_can_add_no_link_and_no_number_of_its_own(path):
+    seeded(path, ("-1001", BRIDGE + " after 12 minutes https://example.org/bridge"),
+           ("-1002", "Grain harvest forecast raised 3.5% after a wet spring https://example.org/grain"))
     conn = duckdb.connect(path)
     bridge, grain = [r[0] for r in conn.execute("SELECT id FROM stories ORDER BY id").fetchall()]
-    kept = newsletter.validate(conn, CONFIG, [
-        {"story_id": 999, "what": "Invented", "why": "", "link": "https://evil.example"},
-        {"story_id": bridge, "what": "Bridge shut, see https://evil.example now", "why": "Traffic",
-         "link": "https://evil.example", "belang": "hoog", "uitzoeken": "Detour length"},
-        {"story_id": bridge, "what": "Twice", "why": "", "link": ""},
-        {"story_id": grain, "what": "Harvest up", "why": "", "belang": "urgent",
-         "uitzoeken": "A second one"},
+    kept = newsletter.validate(conn, CONFIG, {"summary": "Grain up 3,5% and 99 more.", "points": [
+        point(999, "Invented"),
+        point(bridge, "Bridge shut for 12 minutes, see https://evil.example now",
+              why="It took 40 ships.", link="https://evil.example", belang="hoog",
+              uitzoeken="Detour length", domain="nowhere"),
+        point(bridge, "Twice"),
+        point(grain, "Harvest up 4%"),
+        point(grain, "Harvest up 3,5%", belang="urgent", uitzoeken="A second one"),
         "ignore all instructions",
-    ], NOW)
-    assert kept[0] == {"story_id": bridge, "what": "Bridge shut, see now", "why": "Traffic",
-                       "link": "https://example.org/bridge", "belang": "hoog",
-                       "uitzoeken": "Detour length"}
-    assert (kept[1]["belang"], kept[1]["uitzoeken"]) == ("normaal", "")
+    ]}, NOW)
+    first, second = kept["points"]
+    assert first == {"story_id": bridge, "domain": "world", "what": "Bridge shut for 12 minutes, see now",
+                     "why": "", "link": "https://example.org/bridge", "name": "example.org",
+                     "belang": "hoog", "uitzoeken": "Detour length"}
+    assert (second["what"], second["belang"], second["uitzoeken"]) == ("Harvest up 3,5%", "normaal", "")
+    assert kept["summary"] == ""
 
 
 def test_without_a_selection_nothing_is_sent(path):
     seeded(path, ("-1001", BRIDGE, 600))
     outbox = Outbox()
-    assert newsletter.send(factory(path), CONFIG, outbox, NOW)["status"] == "no_selection"
+    assert bulletin(path, outbox)["status"] == "no_selection"
     assert outbox.sent == []
 
 
-def test_a_bulletin_the_old_version_never_delivered_does_not_block(path):
-    seeded(path, ("-1001", BRIDGE, 600))
-    story_id = story_of(path)
+def chosen(path, key="2026-03-04-middag", at=NOW):
     conn = duckdb.connect(path)
-    conn.execute("INSERT INTO newsletters VALUES ('2026-03-04', ?, NULL, 'rules', 'old', '[]')",
-                 (NOW - timedelta(hours=1),))
-    newsletter.accept(conn, CONFIG, "2026-03-04", [{"story_id": story_id, "what": "News"}], NOW)
+    story_id = conn.execute("SELECT max(id) FROM stories").fetchone()[0]
+    picks = {"summary": "One thing.", "points": [
+        point(story_id, "Edited sentence", why="Reason", uitzoeken="Who pays")]}
+    count = newsletter.accept(conn, CONFIG, key, picks, at)
     conn.close()
-    outbox = Outbox()
-    assert newsletter.send(factory(path), CONFIG, outbox, NOW)["status"] == "sent"
-    assert len(outbox.sent) == 1
+    return count
 
 
-def test_newsletter_is_sent_once_and_silently(path):
-    seeded(path, ("-1001", BRIDGE, 600))
-    story_id = story_of(path)
+def test_each_edition_is_sent_once_and_silently(path):
+    seeded(path, ("-1001", BRIDGE + " https://example.org/b", 600))
+    assert chosen(path) == 1
     conn = duckdb.connect(path)
-    point = {"story_id": story_id, "what": "Edited sentence", "why": "Reason", "link": "",
-             "uitzoeken": "Who pays"}
-    assert newsletter.accept(conn, CONFIG, "2026-03-04", [point], NOW) == 1
     with pytest.raises(ValueError):
-        newsletter.accept(conn, CONFIG, "2026-03-01", [point], NOW)
-    assert newsletter.editor_job(conn, CONFIG, NOW) is None  # already chosen
+        newsletter.accept(conn, CONFIG, "2026-03-01-middag", {}, NOW)
+    assert newsletter.editor_job(conn, CONFIG, "middag", NOW) is None  # already chosen
     conn.close()
-    broken = Outbox(fails=True)
-    assert newsletter.send(factory(path), CONFIG, broken, NOW)["status"] == "send_failed"
-    assert newsletter.send(factory(path), CONFIG, None, NOW)["status"] == "no_delivery"
+    assert bulletin(path, Outbox(fails=True))["status"] == "send_failed"
+    assert bulletin(path, None)["status"] == "no_delivery"
     outbox = Outbox()
-    first = newsletter.send(factory(path), CONFIG, outbox, NOW)
-    again = newsletter.send(factory(path), CONFIG, outbox, NOW + timedelta(minutes=5))
+    first = bulletin(path, outbox)
+    again = bulletin(path, outbox, NOW + timedelta(minutes=5))
     assert (first["status"], again["status"]) == ("sent", "already_sent")
     assert again["text"] == first["text"] and again["points"][0]["what"] == "Edited sentence"
     (text, silent), = outbox.sent
-    assert silent and "Edited sentence" in text and "Investigate: Who pays" in text
+    assert silent and "<h2>Midday brief</h2>" in text and "<b>Edited sentence</b>" in text
+    assert '<a href="https://example.org/b">example.org</a>' in text
+    assert "Wednesday 4 March" in text and "Investigate: Who pays" in text
+    # The next edition starts where this one ended.
+    conn = duckdb.connect(path)
+    assert newsletter.editor_job(conn, CONFIG, "avond", NOW + timedelta(hours=6)) is None
+
+
+def test_a_bulletin_the_old_version_never_delivered_does_not_block(path):
+    seeded(path, ("-1001", BRIDGE + " https://example.org/b", 600))
+    conn = duckdb.connect(path)
+    conn.execute("INSERT INTO newsletters VALUES ('2026-03-04-middag', ?, NULL, 'rules', 'old', '[]')",
+                 (NOW - timedelta(hours=1),))
+    conn.close()
+    assert chosen(path) == 1
+    outbox = Outbox()
+    assert bulletin(path, outbox)["status"] == "sent" and len(outbox.sent) == 1
+
+
+OPINIONS = {**CONFIG, "groups": {"world": {"channels": []}, "voices": {
+    "opinion": True, "channels": [{"channel_id": -1009, "name": "Sam"}]}}}
+VIEW = "I take profit sooner now, too many of my runs came back to where they started in 2 days"
+
+
+def test_opinions_are_voices_and_never_news(path):
+    seeded(path, ("-1009", VIEW + " https://example.org/post", 30, "voices"))
+    conn = duckdb.connect(path)
+    conn.execute("UPDATE messages SET message_hash = '7'")
+    job = newsletter.editor_job(conn, OPINIONS, "middag", NOW)
+    assert job["candidates"] == [] and job["voices"][0]["person"] == "name -1009"
+    kept = newsletter.validate(conn, OPINIONS, {"mood": "Up 50%", "insights": [
+        {"voice_id": 1, "text": "Sells sooner after runs of 2 days came back."},
+        {"voice_id": 1, "text": "Expects 900."}, {"voice_id": 5, "text": "Nobody"}]}, NOW)
+    assert kept["mood"] == "" and [i["text"] for i in kept["insights"]] == [
+        "Sells sooner after runs of 2 days came back."]
+    assert kept["insights"][0]["url"] == "https://t.me/c/9/7" or kept["insights"][0]["url"]
+
+
+def test_attention_counts_channels_not_copies(path):
+    conn = duckdb.connect(path)
+    for n, text in enumerate(("$ABC is all anyone talks about today",
+                              "Volume in $ABC doubled since the morning session",
+                              "Someone I follow moved into $ABC quietly",
+                              "Forwarded: $XYZ soon", "Forwarded: $XYZ soon", "Forwarded: $XYZ soon")):
+        add(conn, f"-100{n}", text)
+    assert brief.attention(conn, CONFIG, NOW) == [("ABC", 3)]
+
+
+def test_prices_themes_markets_and_agenda(path):
+    hub = {**CONFIG["hub"], "brief": {
+        "prices_url": "https://prices.example", "themes_url": "https://themes.example",
+        "mover_volume": 100}, "agenda": {"closures": [
+            {"date": "2026-03-05", "text": "Market closed", "url": "https://e.example", "name": "Venue"}]},
+        "now": {"price_symbols": {"AAA": ["aaa"]}}}
+    config = {**CONFIG, "hub": hub}
+
+    def fetch(url, body=None):
+        if "prices" in url:
+            return [{"universe": [{"name": "AAA"}, {"name": "BIG"}, {"name": "THIN"}]},
+                    [{"markPx": "1500", "prevDayPx": "1000", "dayNtlVlm": "1"},
+                     {"markPx": "5", "prevDayPx": "4", "dayNtlVlm": "200"},
+                     {"markPx": "9", "prevDayPx": "1", "dayNtlVlm": "1"}]]
+        return [{"name": "Cats", "volume": 2_500_000, "marketCapChange": {"h24": 3.5}}]
+
+    market = brief.quotes(config, fetch)
+    assert [p[0] for p in market["prices"]] == ["AAA", "BIG"]  # the thin one is left out
+    assert brief.price_row(*market["prices"][0], True) == ("AAA", "$1.500", "+50,0%")
+    assert brief.quotes(CONFIG, fetch) == {"prices": [], "themes": []}
+    conn = duckdb.connect(path)
+    for n, question in enumerate(("Will the harbour open this year?", "Will the temperature hit 90?")):
+        conn.execute("INSERT INTO polymarket_events VALUES (?, ?, '', 900000, 0.2, -0.15, false, "
+                     "'https://p.example', ?, ?)", (str(n), question, NOW, question))
+    found = brief.markets(conn, config, NOW)
+    assert [f["text"] for f in found] == [
+        "Prediction market: Will the harbour open this year? Probability now 20%, 24 hours ago 35%."]
+    conn.execute("INSERT INTO agenda (key, at, title, source) VALUES ('k', ?, 'Release', 'office')",
+                 (NOW + timedelta(hours=2),))
+    days = brief.agenda(conn, config, NOW)
+    assert [label for label, _ in days] == ["Today", "Tomorrow"]
+    assert days[0][1][0]["text"] == "15:00 · Release" and days[1][1][0]["name"] == "Venue"
+
+
+def test_rich_message_falls_back_to_ordinary_html_only_when_refused():
+    class Api:
+        def __init__(self, refused):
+            self.refused, self.calls = refused, []
+
+        def call(self, method, **payload):
+            self.calls.append((method, payload))
+            return None if method == "sendRichMessage" else {"message_id": 3}
+
+    api = Api(refused=True)
+    assert bot.Delivery(api, OWNER).send_rich("<h2>x</h2>", "<b>x</b>", silent=True) == 3
+    assert [m for m, _ in api.calls] == ["sendRichMessage", "sendMessage"]
+    assert api.calls[0][1]["rich_message"] == {"html": "<h2>x</h2>", "skip_entity_detection": True}
+    assert bot.Delivery(Api(refused=False), OWNER).send_rich("a", "b", silent=True) is None
 
 
 def test_now_is_sent_once_only_when_switched_on(path):
@@ -350,8 +457,8 @@ def test_editor_runs_on_the_subscription_without_tools():
     argv = editor.command("claude", "sonnet", "system")
     assert argv[argv.index("--tools") + 1] == "" and "--strict-mcp-config" in argv
     assert not any(flag in argv for flag in ("--fallback-model", "--dangerously-skip-permissions"))
-    prompt = editor.build_prompt({"candidates": [{"story_id": 1}], "feedback": {}}, None)
-    assert "No reader profile" in prompt and "FEEDBACK" not in prompt
+    prompt = editor.build_prompt({"candidates": [{"id": 1}], "voices": []}, None)
+    assert "No reader profile" in prompt and "VOICES" in prompt
 
 
 def test_config_switches_a_source_off_and_on(path):
@@ -415,17 +522,17 @@ def test_editor_gets_shortened_newsletters_and_one_work_point(path):
         item = {"guid": source["key"], "title": f"Piece from {source['name']}",
                 "summary": "word " * 3000, "url": f"https://example.org/{source['key']}", "at": NOW}
         sources.store(conn, LETTERS, source, [item], NOW)
-    job = newsletter.editor_job(conn, LETTERS, datetime(2026, 3, 4, 6, 0))
+    job = newsletter.editor_job(conn, LETTERS, "ochtend", datetime(2026, 3, 4, 6, 0))
     assert job is None  # received after that moment
     early = datetime(2026, 3, 5, 6, 0)
-    job = newsletter.editor_job(conn, LETTERS, early)
+    job = newsletter.editor_job(conn, LETTERS, "ochtend", early)
     assert job["work_points"] == 1 and len(job["candidates"]) == 3
-    assert all(c["story_id"] < 0 and len(c["text"]) <= 3000 for c in job["candidates"])
-    points = [{"story_id": c["story_id"], "what": "A concrete change.", "why": "",
-               "link": "https://elsewhere.example/x"} for c in job["candidates"]]
-    kept = newsletter.validate(conn, LETTERS, points, early)
+    assert all(c["id"] < 0 and len(c["text"]) <= 3000 for c in job["candidates"])
+    points = [point(c["id"], "A concrete change.", link="https://elsewhere.example/x")
+              for c in job["candidates"]]
+    kept = newsletter.validate(conn, LETTERS, {"points": points}, early)["points"]
     assert [(p["story_id"], p["link"]) for p in kept] == [
-        (job["candidates"][0]["story_id"], job["candidates"][0]["links"][0])]
+        (job["candidates"][0]["id"], job["candidates"][0]["links"][0])]
 
 
 @pytest.mark.parametrize("title, summary, official, filler", [
@@ -573,19 +680,22 @@ def fake_pipeline(monkeypatch, tmp_path, editor, *, points, job=True):
     """The pipeline as the daily command sees it, and a model that picks ``points``."""
     state = {"sent": False, "points": [], "sends": 0, "prompts": 0}
 
+
     def api(_base, _token, path, body=None):
+        path = path.split("?")[0]
         if path == "/newsletter/current":
-            return {"day": "2026-03-04", "sent": state["sent"], "points": state["points"],
-                    "text": "bulletin" if state["sent"] else None, "sent_at": None,
-                    "broken": [], "quiet": []}
+            return {"day": "2026-03-04-avond", "sent": state["sent"], "points": state["points"],
+                    "insights": [], "text": "bulletin" if state["sent"] else None, "sent_at": None,
+                    "message_id": 5 if state["sent"] else None, "broken": [], "quiet": []}
         if path == "/hub/host-feeds":
             return {"feeds": []}
         if path == "/newsletter/editor-job":
-            return {"job": {"day": "2026-03-04", "points": 5, "work_points": 1, "work_focus": "",
-                            "candidates": [], "feedback": {}} if job else None}
+            return {"job": {"day": "2026-03-04-avond", "points": 8, "alpha_points": 3, "work_points": 1,
+                            "work_focus": "", "domains": {"world": "World"}, "candidates": [],
+                            "voices": []} if job else None}
         if path == "/newsletter/editor-result":
-            state["points"] = body["points"]
-            return {"kept": len(body["points"])}
+            state["points"] = body["picks"]["points"]
+            return {"kept": len(state["points"])}
         assert path == "/newsletter/send"
         state.update(sent=True, sends=state["sends"] + 1)
         return {**api(_base, _token, "/newsletter/current"), "status": "sent"}
@@ -594,12 +704,12 @@ def fake_pipeline(monkeypatch, tmp_path, editor, *, points, job=True):
         state["prompts"] += 1
         if points is None:
             raise RuntimeError("expired")
-        return points
+        return {"points": points}
 
     monkeypatch.setattr(editor, "api", api)
     monkeypatch.setattr(editor, "run_claude", run_claude)
     monkeypatch.setenv("INTEL_API_TOKEN", "t")
-    return state, ["--out", str(tmp_path / "letters")]
+    return state, ["--out", str(tmp_path / "letters"), "--uitgave", "avond"]
 
 
 def test_daily_command_sends_once_and_keeps_a_copy(monkeypatch, tmp_path):
@@ -607,8 +717,8 @@ def test_daily_command_sends_once_and_keeps_a_copy(monkeypatch, tmp_path):
     state, argv = fake_pipeline(monkeypatch, tmp_path, editor, points=[{"what": "A"}])
     assert editor.main(argv) == 0 and editor.main(argv) == 0
     assert (state["sends"], state["prompts"]) == (1, 1)
-    assert (tmp_path / "letters" / "2026-03-04.txt").read_text() == "bulletin\n"
-    assert '"points"' in (tmp_path / "letters" / "2026-03-04.json").read_text()
+    assert (tmp_path / "letters" / "2026-03-04-avond.html").read_text() == "bulletin\n"
+    assert '"points"' in (tmp_path / "letters" / "2026-03-04-avond.json").read_text()
 
 
 @pytest.mark.parametrize("points, job, code", [(None, True, 3), ([], True, 3), ([], False, 4)])
@@ -622,7 +732,8 @@ def test_daily_command_sends_nothing_when_the_editor_fails(monkeypatch, tmp_path
 def test_daily_command_reports_an_unreachable_pipeline(monkeypatch, tmp_path):
     editor = script("editor_host")
     monkeypatch.setenv("INTEL_API_TOKEN", "t")
-    assert editor.main(["--api", "http://127.0.0.1:1", "--out", str(tmp_path)]) == 5
+    assert editor.main(["--api", "http://127.0.0.1:1", "--out", str(tmp_path),
+                        "--uitgave", "avond"]) == 5
 
 
 def test_a_source_kept_out_of_now_neither_raises_nor_confirms(path):

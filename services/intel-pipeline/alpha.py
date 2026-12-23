@@ -260,39 +260,6 @@ def judge_hard(conn, config: dict, now: datetime | None = None) -> None:
                        f"{what} {why}", now)
 
 
-# ─── Morning brief ─────────────────────────────────────────────────────────
-
-def brief(conn, config: dict, since: datetime, now: datetime) -> list[str]:
-    """Today's agenda and at most a few signals that matter."""
-    hub = hubconfig.settings(config)
-    if not hub["alpha"]["enabled"]:
-        return []
-    labels = hub["labels"]
-    lines: list[str] = []
-    start = hubconfig.day_start(now, hub)
-    agenda = conn.execute(
-        "SELECT at, title, forecast, previous FROM agenda WHERE at >= ? AND at < ? ORDER BY at",
-        (start, start + timedelta(days=1)),
-    ).fetchall()
-    if agenda:
-        lines += ["", f"{labels['today']}:"]
-        for at, title, forecast, previous in agenda[:8]:
-            extra = [f"{labels[name]} {value}" for name, value in
-                     (("forecast", forecast), ("previous", previous)) if value]
-            suffix = f" ({', '.join(extra)})" if extra else ""
-            lines.append(f"{hubconfig.to_local(at, hub):%H:%M} {title}{suffix}")
-    found = _load(conn, "NOT backlog AND seen_at > ? AND seen_at <= ? AND (hard OR score >= ?)",
-                  (since, now, hub["alpha"]["brief_min_score"]))
-    chosen = _pick(found, hub["alpha"]["brief_lines"])
-    if chosen:
-        lines += ["", f"{labels['alpha']}:"]
-        for item in chosen:
-            certainty = hub["alpha"]["texts"]["words"][item["certainty"]]
-            link = f" {item['url']}" if item["url"] else ""
-            lines.append(f"• {wording(item, hub)[0]} ({certainty}){link}")
-    return lines
-
-
 # ─── Did it matter? ────────────────────────────────────────────────────────
 
 def price_at(client: httpx.Client, url: str, symbol: str, at: datetime) -> float | None:

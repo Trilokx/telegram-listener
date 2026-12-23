@@ -10,7 +10,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 import alpha
 import alpha_sources
-import newsletter
+import brief
 import pdftext
 from schema import migrate
 
@@ -184,21 +184,19 @@ def test_a_failing_source_does_not_stop_the_others(path, monkeypatch):
     assert alpha.broken(conn, CONFIG) == [{"name": "broken", "error": "nope"}]
 
 
-def test_morning_brief_shows_agenda_and_only_signals_that_matter(path):
+def test_the_bulletin_gets_the_agenda_and_only_signals_that_matter(path):
     conn = duckdb.connect(path)
-    assert alpha.brief(conn, CONFIG, NOW - timedelta(days=1), NOW) == []
+    assert brief.signals(conn, CONFIG, NOW - timedelta(days=1), NOW) == []
     alpha._store(conn, CONFIG, "cal", {"agenda": [{
         "key": "k", "at": datetime(2026, 3, 4, 13, 30), "title": "USD CPI", "forecast": "3.6%",
         "previous": "3.7%"}]}, NOW)
     put(conn, hack("one", 5), hack("two", 4), alpha_sources.signal(
         "auction", "x", {"term": "10-Year Note", "yield": "4%", "cover": "2"}, None, NOW))
-    lines = alpha.brief(conn, CONFIG, NOW - timedelta(days=1), NOW)
-    assert "14:30 USD CPI (forecast 3.6%, previous 3.7%)" in lines
     # One per kind, and a signal below the threshold stays in the database only.
-    assert [line for line in lines if line.startswith("•") and "one lost" in line]
-    assert sum(line.startswith("•") for line in lines) == 1
-    body = newsletter.compose(conn, CONFIG, [], NOW)
-    assert "one lost $x in a hack" in body
+    found = brief.signals(conn, CONFIG, NOW - timedelta(days=1), NOW)
+    assert len(found) == 1 and "one lost $x in a hack" in found[0]["text"]
+    ((label, lines),) = brief.agenda(conn, CONFIG, NOW)
+    assert label == "Today" and lines[0]["text"] == "14:30 · USD CPI"
 
 
 def test_hard_signal_reaches_the_now_shadow_log_once(path):
@@ -264,8 +262,8 @@ def test_old_signals_are_only_stored_unless_they_just_became_public(path):
     assert rows == {"hack:stale": True, "hack:filed": False, "hack:day": False}
     alpha.judge_hard(conn, CONFIG, NOW)
     assert conn.execute("SELECT count(*) FROM alert_log").fetchone()[0] == 0
-    brief = " ".join(alpha.brief(conn, CONFIG, NOW - timedelta(days=1), NOW))
-    assert "stale" not in brief
+    offered = " ".join(s["text"] for s in brief.signals(conn, CONFIG, NOW - timedelta(days=1), NOW))
+    assert "stale" not in offered
 
 
 def _pdf(pages: int, text: str = "") -> bytes:
