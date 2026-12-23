@@ -109,6 +109,8 @@ services:
       TELEGRAM_OWNER_ID: ${TELEGRAM_OWNER_ID:-}
       # Contact address that some official sources require in the User-Agent.
       SEC_CONTACT_EMAIL: ${SEC_CONTACT_EMAIL:-}
+      # Free key for the company results in the bulletin's agenda (personal use).
+      EARNINGS_API_KEY: ${EARNINGS_API_KEY:-}
       LLM_DAILY_BUDGET_USD: ${LLM_DAILY_BUDGET_USD:-0.05}
       LLM_SCORE_STOP_USD: ${LLM_SCORE_STOP_USD:-0.045}
       INTEL_DEDUP_LLM_HOURS: ${INTEL_DEDUP_LLM_HOURS:-48}

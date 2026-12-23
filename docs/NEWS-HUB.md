@@ -125,6 +125,7 @@ and `services/intel-pipeline/hubconfig.py` for every key and its default.
 |---|---|
 | `TELEGRAM_BOT_TOKEN` | The bot that sends. |
 | `TELEGRAM_OWNER_ID` | Your numeric user id; everything goes to this private chat. |
+| `EARNINGS_API_KEY` | Optional key for company results in the agenda (`hub.agenda.earnings`: `url` with `{key}`, `symbols`, `name`, `page`). Check the provider's terms; a free Alpha Vantage key is for personal use. |
 | `SEC_CONTACT_EMAIL` | Contact address for sources that require one in the User-Agent. |
 
 With `hub.enabled: true` the older scheduled briefings and alerts do not run.

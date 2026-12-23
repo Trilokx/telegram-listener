@@ -16,6 +16,7 @@ DEFAULTS = {
         "summary": "In short",
         "message": "message",
         "footer": "No advice.",
+        "earnings": "Results", "pre-market": "before the open", "post-market": "after the close",
         "based_on": "based on", "messages": "messages",
         "previous_bulletin": "previous bulletin", "new_here": "new",
         "attention": "Attention in our channels",
@@ -61,7 +62,9 @@ DEFAULTS = {
                          r"reach \$", r"hit \$", r"dip to", r"\bvs\.? "],
     },
     # What is coming: closures are entered by hand from the publisher's calendar.
-    "agenda": {"closures": [], "words": {}, "pages": {}, "only": {}},
+    "agenda": {"closures": [], "words": {}, "pages": {}, "only": {},
+               # Company results for the listed symbols, when a key is set.
+               "earnings": {"url": None, "symbols": [], "name": "earnings calendar", "page": None}},
     # Story topics. A story gets the topic its message groups map to, else the one
     # whose keywords it mentions, else the first one; the editor and agents see it.
     "topics": {

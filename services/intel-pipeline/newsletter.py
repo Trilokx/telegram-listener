@@ -28,7 +28,7 @@ EDITIONS = ("ochtend", "middag", "avond")
 ATTENTION = "attention:previous"
 FULL_CHARS = 20_000
 IMPORTANCE = ("hoog", "normaal")
-MAX_WHAT, MAX_WHY, MAX_SUMMARY, MAX_LINE = 160, 220, 240, 300
+MAX_WHAT, MAX_WHY, MAX_SUMMARY, MAX_LINE = 160, 220, 240, 450
 # The previous version also recorded bulletins it never delivered; those do not
 # count. A "daily" row without a message id is one being sent right now.
 DELIVERED = "(chat_message_id IS NOT NULL OR mode = 'daily')"
@@ -199,7 +199,12 @@ def editor_job(conn, config: dict, edition: str | None = None,
 
 def _sentence(value, limit: int) -> str:
     # Links only come from the database, never from model text.
-    return " ".join(textmatch.URL_RE.sub("", str(value or "")).split())[:limit]
+    text = " ".join(textmatch.URL_RE.sub("", str(value or "")).split())
+    if len(text) <= limit:
+        return text
+    # Never half a sentence: it was checked whole and could now say something else.
+    end = max(text.rfind(mark, 0, limit) for mark in (". ", "! ", "? "))
+    return text[: end + 1] if end > 0 else ""
 
 
 def validate(conn, config: dict, picks: dict, now: datetime) -> dict:
@@ -276,10 +281,16 @@ def validate(conn, config: dict, picks: dict, now: datetime) -> dict:
     insights = []
     raw = picks.get("insights")
     for insight in raw if isinstance(raw, list) else []:
-        voice = voices.get(insight.get("voice_id")) if isinstance(insight, dict) else None
-        text = _sentence(insight.get("text"), MAX_LINE) if voice else ""
-        if text and not neutral.search(text) and brief.supported(text, voice["text"]) and len(insights) < 2:
-            insights.append({"person": f"{voice['person']} ({voice['date']})", "text": text, "url": voice["link"]})
+        used = voices_of(insight, voices)
+        text = _sentence(insight.get("text"), MAX_LINE) if used else ""
+        if used and text.startswith(used[0]["person"] + " "):
+            # The name is already printed in front.
+            text = text.removeprefix(used[0]["person"]).strip()
+        text = text[:1].upper() + text[1:]
+        if (text and not neutral.search(text) and len(insights) < 2
+                and brief.supported(text, " ".join(v["text"] for v in used))):
+            insights.append({"person": f"{used[0]['person']} ({used[-1]['date']})", "text": text,
+                             "url": used[0]["link"], "more": [v["link"] for v in used[1:]]})
 
     summary = _sentence(picks.get("summary"), MAX_SUMMARY)
     if hub["brief"]["decimal_comma"]:
@@ -287,6 +298,14 @@ def validate(conn, config: dict, picks: dict, now: datetime) -> dict:
     if not accepted or not brief.supported(summary, " ".join(used_text)):
         summary = ""
     return {"summary": summary, "points": accepted, "mood": mood, "insights": insights}
+
+
+def voices_of(insight, voices: dict) -> list[dict]:
+    """The messages one view rests on, oldest first, all from the same person."""
+    ids = insight.get("voice_ids") if isinstance(insight, dict) else None
+    found = [voices[i] for i in sorted({i for i in ids if type(i) is int}) if i in voices] \
+        if isinstance(ids, list) else []
+    return [v for v in found if v["person"] == found[0]["person"]]
 
 
 def accept(conn, config: dict, key: str, picks: dict, now: datetime | None = None) -> int:
@@ -341,7 +360,7 @@ def document(conn, config: dict, key: str, picks: dict, market: dict, now: datet
         "investigate": labels["investigate"], "columns": labels["columns"],
         "sections": sections, "alpha_title": labels["alpha"],
         "alpha": [p for p in picks["points"] if p["domain"] == "alpha"],
-        "agenda_title": labels["agenda"], "agenda": brief.agenda(conn, config, now),
+        "agenda_title": labels["agenda"], "agenda": brief.agenda(conn, config, now, market.get("earnings")),
         "footer": labels["footer"],
     }
 

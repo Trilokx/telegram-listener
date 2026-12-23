@@ -5,8 +5,11 @@ copied from a stored message; the editor only chooses and words.
 """
 from __future__ import annotations
 
+import csv
 import html
+import io
 import logging
+import os
 import re
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
@@ -190,7 +193,7 @@ def quotes(config: dict, fetch=_get) -> dict:
     """
     hub = hubconfig.settings(config)
     spec = hub["brief"]
-    result = {"prices": [], "themes": []}
+    result = {"prices": [], "themes": [], "earnings": earnings(config)}
     if spec["prices_url"]:
         try:
             meta, contexts = fetch(spec["prices_url"], {"type": "metaAndAssetCtxs"})
@@ -221,7 +224,36 @@ def quotes(config: dict, fetch=_get) -> dict:
     return result
 
 
-def agenda(conn, config: dict, now: datetime) -> list[tuple[str, list[dict]]]:
+def _get_text(url: str) -> str:
+    with httpx.Client(timeout=20) as client:
+        response = client.get(url)
+        response.raise_for_status()
+        return response.text
+
+
+def earnings(config: dict, fetch=_get_text) -> dict[str, list[str]]:
+    """Report date → "company (when)" for the configured symbols; empty without a key."""
+    hub = hubconfig.settings(config)
+    spec, labels = hub["agenda"]["earnings"], hub["labels"]
+    key = os.getenv("EARNINGS_API_KEY", "").strip()
+    if not key or not spec.get("url") or not spec.get("symbols"):
+        return {}
+    wanted = set(spec["symbols"])
+    found: dict[str, list[str]] = {}
+    try:
+        for row in csv.DictReader(io.StringIO(fetch(spec["url"].replace("{key}", key)))):
+            if row.get("symbol") in wanted:
+                when = labels.get(row.get("timeOfTheDay") or "")
+                found.setdefault(row["reportDate"], []).append(
+                    f"{row['name']} ({when})" if when else row["name"])
+    except Exception as exc:
+        # The address holds the key, so only the kind of error is logged.
+        log.warning("Earnings not read (%s)", type(exc).__name__)
+    return found
+
+
+def agenda(conn, config: dict, now: datetime,
+           results: dict[str, list[str]] | None = None) -> list[tuple[str, list[dict]]]:
     """(day label, lines) for what is still to come: today, tomorrow, the day after."""
     hub = hubconfig.settings(config)
     spec, labels = hub["agenda"], hub["labels"]
@@ -254,6 +286,10 @@ def agenda(conn, config: dict, now: datetime) -> list[tuple[str, list[dict]]]:
                 line["titles"].append(title)
             lines += [{"text": f"{key.split('|')[0]} · {', '.join(line['titles'])}",
                        "url": line["url"], "name": line["name"]} for key, line in timed.items()]
+        if offset < 2 and (results or {}).get(date.isoformat()):
+            source = spec["earnings"]
+            lines.append({"text": f"{labels['earnings']}: {', '.join(results[date.isoformat()])}",
+                          "url": source["page"], "name": source["name"]})
         if lines:
             label = labels["days"][offset] if offset < 2 else labels["weekdays"][date.weekday()]
             days.append((label, lines))
@@ -349,7 +385,8 @@ def render(doc: dict, *, rich: bool) -> str:
             text = esc(line["text"])
             if line.get("person"):
                 text = f"<b>{esc(line['person'])}:</b> {text}"
-            lines.append(paragraph(text + _anchor(line.get("url"), line.get("name"))))
+            links = [line.get("url"), *line.get("more", [])]
+            lines.append(paragraph(text + "".join(_anchor(url, line.get("name")) for url in links)))
     if doc["alpha"] or doc["agenda"]:
         if rich:
             lines.append("<hr/>")

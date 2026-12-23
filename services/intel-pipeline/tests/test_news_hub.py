@@ -199,7 +199,7 @@ def point(story_id, what, **extra):
 
 
 def no_market(_config):
-    return {"prices": [], "themes": []}
+    return {"prices": [], "themes": [], "earnings": {}}
 
 
 def bulletin(path, delivery, at=NOW, edition="middag"):
@@ -293,8 +293,8 @@ def test_opinions_are_voices_and_never_news(path):
     job = newsletter.editor_job(conn, OPINIONS, "middag", NOW)
     assert job["candidates"] == [] and job["voices"][0]["person"] == "name -1009"
     kept = newsletter.validate(conn, OPINIONS, {"mood": "Up 50%", "insights": [
-        {"voice_id": 1, "text": "Sells sooner after runs of 2 days came back."},
-        {"voice_id": 1, "text": "Expects 900."}, {"voice_id": 5, "text": "Nobody"}]}, NOW)
+        {"voice_ids": [1], "text": "Sells sooner after runs of 2 days came back."},
+        {"voice_ids": [1], "text": "Expects 900."}, {"voice_ids": [5], "text": "Nobody"}]}, NOW)
     assert kept["mood"] == "" and [i["text"] for i in kept["insights"]] == [
         "Sells sooner after runs of 2 days came back."]
     assert kept["insights"][0]["url"] == "https://t.me/c/9/7" or kept["insights"][0]["url"]
@@ -334,7 +334,7 @@ def test_prices_themes_markets_and_agenda(path):
     market = brief.quotes(config, fetch)
     assert [p[0] for p in market["prices"]] == ["AAA", "BIG"]  # the thin one is left out
     assert brief.price_row(*market["prices"][0], True) == ("AAA", "$1.500", "+50,0%")
-    assert brief.quotes(CONFIG, fetch) == {"prices": [], "themes": []}
+    assert brief.quotes(CONFIG, fetch) == {"prices": [], "themes": [], "earnings": {}}
     conn = duckdb.connect(path)
     for n, question in enumerate(("Will the harbour open this year?", "Will the temperature hit 90?")):
         conn.execute("INSERT INTO polymarket_events VALUES (?, ?, '', 900000, 0.2, -0.15, false, "
@@ -778,7 +778,7 @@ def test_a_mood_needs_its_voices_and_a_view_assumes_no_gender(path):
     add(conn, "-1009", "I take profit earlier now because the gains keep slipping away", group="voices",
         url="https://example.org/view")
     kept = newsletter.validate(conn, OPINIONS, {"mood": "Careful", "mood_voices": [1],
-                               "insights": [{"voice_id": 1, "text": "He takes profit sooner"}]}, NOW)
+                               "insights": [{"voice_ids": [1], "text": "He takes profit sooner"}]}, NOW)
     assert kept["mood"].startswith("Careful (based on:") and kept["insights"] == []
     assert newsletter.validate(conn, OPINIONS, {"mood": "Careful"}, NOW)["mood"] == ""
 
@@ -804,13 +804,70 @@ def test_a_reversed_comparison_does_not_survive_the_second_reading(monkeypatch):
         return {"verdict": "supported", "fragment": "x"}
 
     monkeypatch.setattr(editor, "run_claude", run_claude)
-    args = type("A", (), {"claude": "claude", "model": "m", "timeout": 1})()
+    args = type("A", (), {"claude": "claude", "model": "m", "timeout": 1, "language": "English"})()
     job = {"candidates": [{"id": 7, "text": "short", "full": source}], "voices": []}
     picks, verdicts = editor.check(args, job, {"points": [
         {"story_id": 7, "what": wrong}, {"story_id": 8, "what": "no source at all"}],
         "summary": "Fine", "mood": "", "insights": []})
     assert picks["points"] == [] and picks["summary"] == ""
-    assert [v["verdict"] for v in verdicts[:2]] == ["unsupported", "unclear"]
+    assert [(v["attempt"], v["verdict"]) for v in verdicts[:3]] == [
+        (1, "unsupported"), (2, "dropped"), (1, "unclear")]
     # Blind: the reader of the second check gets the sentence and the source only.
     assert seen[0] == f"SENTENCE:\n{wrong}\n\nSOURCE:\n{source}"
     assert "full" not in editor.build_prompt(job, None)
+
+
+def test_a_refused_view_is_rewritten_once_and_read_against_all_its_messages(monkeypatch):
+    editor = script("editor_host")
+    read = []
+
+    def run_claude(argv, prompt, _timeout):
+        if editor.CHECK in argv:
+            read.append(prompt)
+            good = "better" in prompt
+            return {"verdict": "supported" if good else "unsupported", "reason": "adds a motive"}
+        assert "adds a motive" in prompt
+        return {"text": "better"}
+
+    monkeypatch.setattr(editor, "run_claude", run_claude)
+    args = type("A", (), {"claude": "claude", "model": "m", "timeout": 1, "language": "English"})()
+    job = {"candidates": [], "voices": [{"id": 1, "person": "Sam", "date": "1 May", "text": "first"},
+                                        {"id": 2, "person": "Sam", "date": "2 May", "text": "second"}]}
+    picks, verdicts = editor.check(args, job, {"insights": [{"voice_ids": [1, 2], "text": "worse"}]})
+    assert picks["insights"] == [{"voice_ids": [1, 2], "text": "better"}]
+    assert [v["attempt"] for v in verdicts] == [1, 2]
+    assert all("first" in prompt and "second" in prompt for prompt in read)
+
+
+def test_a_view_from_two_messages_links_both():
+    line = {"text": "T", "person": "Sam", "url": "https://e.example/1",
+            "more": ["https://e.example/2"], "name": "message"}
+    doc = {"title": "t", "date": "d", "summary": "", "summary_label": "s", "columns": [],
+           "investigate": "i", "sections": [{"title": "Views", "lines": [line]}], "alpha": [],
+           "agenda": [], "footer": "f"}
+    assert brief.render(doc, rich=True).count("<a href=") == 2
+
+
+def test_results_of_listed_companies_need_a_key(path, monkeypatch):
+    config = {**CONFIG, "hub": {**CONFIG["hub"], "agenda": {"earnings": {
+        "url": "https://example.org/e?apikey={key}", "symbols": ["ABC"]}}}}
+    csv_text = ("symbol,name,reportDate,timeOfTheDay\nABC,Abc Corp,2026-03-04,post-market\n"
+                "ZZZ,Other,2026-03-04,\n")
+    monkeypatch.delenv("EARNINGS_API_KEY", raising=False)
+    assert brief.earnings(config, lambda url: csv_text) == {}
+    monkeypatch.setenv("EARNINGS_API_KEY", "k")
+    found = brief.earnings(config, lambda url: csv_text)
+    assert found == {"2026-03-04": ["Abc Corp (after the close)"]}
+    conn = duckdb.connect(path)
+    lines = [line["text"] for _day, rows in brief.agenda(conn, config, NOW, found) for line in rows]
+    assert lines == ["Results: Abc Corp (after the close)"]
+
+
+def test_the_next_edition_covers_only_what_came_after_the_last(path):
+    conn = duckdb.connect(path)
+    add(conn, "-1001", BRIDGE, minutes_ago=90, url="https://example.org/early")
+    processor.dedup_pending(conn)
+    assert len(newsletter.candidates(conn, CONFIG, NOW)) == 1
+    conn.execute("INSERT INTO newsletters VALUES ('2026-03-04-ochtend', ?, 1, 'daily', '', '[]')",
+                 (NOW - timedelta(minutes=60),))
+    assert newsletter.candidates(conn, CONFIG, NOW) == {}
