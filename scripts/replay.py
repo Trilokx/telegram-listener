@@ -68,18 +68,18 @@ def import_history(history: str, work: str, config: dict, excluded: list[str],
 
 
 def moments(found: list[dict], rules: dict) -> list[tuple]:
-    """The first moment each story would satisfy rule b (or fail only on content)."""
+    """Every step at which a story grows to enough channels to be judged."""
+    fewest = min(rules["cluster_channels"], rules["severe_channels"])
     result = []
     for story in found:
-        if len({m["source_id"] for m in story["messages"]}) < rules["cluster_channels"]:
-            continue
         messages = sorted(story["messages"], key=lambda m: m["at"])
-        for end in range(rules["cluster_channels"], len(messages) + 1):
-            partial = {**story, "messages": messages[:end]}
-            cluster = alerts.cluster(partial, rules)
-            if cluster and cluster[1] >= rules["cluster_origins"]:
-                break
-        result.append((partial["messages"][-1]["at"], partial))
+        seen: set = set()
+        for end, message in enumerate(messages, 1):
+            new = message["source_id"] not in seen
+            seen.add(message["source_id"])
+            # Later repeats by known channels do not change the verdict.
+            if new and len(seen) >= fewest:
+                result.append((message["at"], {**story, "messages": messages[:end]}))
     return result
 
 
@@ -95,6 +95,20 @@ def shocks(config: dict, start, end) -> list[dict]:
             moves += [{**s, "symbol": symbol, "aliases": aliases}
                       for s in alerts.price_shocks(candles, rules) if s["at"] >= start]
     return moves
+
+
+def rejected(conn) -> list[tuple]:
+    """Rejections that stayed rejections: the last verdict per story or price move."""
+    return conn.execute(
+        """
+        SELECT max(at), arg_max(reason, at), arg_max(headline, at) FROM alert_log a
+        WHERE decision = 'rejected' AND (story_id < 0 OR NOT EXISTS (
+            SELECT 1 FROM alert_log b WHERE b.story_id = a.story_id
+            AND b.decision = 'would_alert'))
+        GROUP BY CASE WHEN story_id < 0 THEN headline ELSE story_id::VARCHAR END
+        ORDER BY 2, 1
+        """
+    ).fetchall()
 
 
 def replay(work: str, config: dict, with_prices: bool) -> dict:
@@ -130,9 +144,8 @@ def replay(work: str, config: dict, with_prices: bool) -> dict:
         "would_alert": conn.execute(
             "SELECT at, rule, reason, delivery, headline, story_id FROM alert_log "
             "WHERE decision = 'would_alert' ORDER BY at").fetchall(),
-        "rejected": dict(conn.execute(
-            "SELECT reason, count(*) FROM alert_log WHERE decision = 'rejected' GROUP BY 1"
-        ).fetchall()),
+        "rejected": dict(Counter(row[1] for row in rejected(conn))),
+        "rejected_list": rejected(conn),
         "span": (start, end),
     }
     conn.execute("CHECKPOINT")
@@ -159,6 +172,10 @@ def report(summary: dict, config: dict, excluded: list[str], last: int = 20) -> 
     for at, rule, reason, delivery, headline, _story in alerts_found[-last:]:
         lines.append(f"{hubconfig.to_local(at, hub):%d-%m %H:%M}  rule {rule}  [{delivery}]  "
                      f"{headline}  ({reason})")
+    lines += ["", "Rejected on content or origin (local time):"]
+    for at, reason, headline in summary["rejected_list"]:
+        if reason != "price shock without a news source":
+            lines.append(f"{hubconfig.to_local(at, hub):%d-%m %H:%M}  {reason}  {headline}")
     return "\n".join(lines) + "\n"
 
 

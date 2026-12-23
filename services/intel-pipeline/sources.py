@@ -34,8 +34,10 @@ MAX_BYTES = 5_000_000
 # A page of 50 Polymarket events carries every market of each event.
 POLYMARKET_MAX_BYTES = 30_000_000
 MAX_TEXT = 4096
+# Newsletters are kept in full; the editor gets a shortened copy.
+MAX_LETTER_TEXT = 60_000
 MAX_BACKOFF_MINUTES = 360
-KINDS = ("rss", "hackernews", "techmeme", "polymarket")
+KINDS = ("rss", "newsletter", "hackernews", "techmeme", "polymarket")
 
 HACKER_NEWS_URL = "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=50"
 TECHMEME_URL = "https://www.techmeme.com/feed.xml"
@@ -47,10 +49,37 @@ _SPORT_WEATHER_RE = re.compile(
     re.IGNORECASE,
 )
 _PRICE_LEVEL_RE = re.compile(
-    r"\b(above|below|reach|hit|dip to|price of|up or down|between)\b.*(\$|\d)|up or down|"
-    r"\b\d+-\d+\b.*\b(posts|tweets)\b",
+    r"\b(above|below|reach|hit|dip to|price of|up or down|between)\b.*(\$|\d)|up or down",
     re.IGNORECASE,
 )
+# Markets on how often someone posts or says something.
+_COUNT_NOISE_RE = re.compile(
+    r"\bnumber of (posts|tweets|times|mentions)\b|\b(how many|# of)\b|"
+    r"\d\+?\s+(?:[\w']+\s+){0,3}(posts|tweets)\b|\b(posts|tweets)\b.{0,60}\bfrom\b.{0,40}\bto\b|"
+    r"\b(say|mention)s?\b.{0,80}\b(during|in (his|her|their|the) )",
+    re.IGNORECASE,
+)
+# Words that together say nothing about what a release changes.
+_ROUTINE_WORDS = frozenset(
+    "what s whats changed changes changelog bug bugs bugfix bugfixes fix fixes fixed and "
+    "minor small various other general some reliability stability performance "
+    "improvement improvements".split()
+)
+_ROUTINE_CORE = frozenset("bugfix bugfixes fix fixes fixed improvement improvements".split())
+# Look-back pieces of an authority are not news.
+_OVERVIEW_RE = re.compile(
+    r"\b(annual report|year in review|accomplishments|jaarverslag|jaaroverzicht)\b|"
+    r"\bhighlights\b.{0,20}\b20\d\d\b|\b20\d\d\b.{0,20}\bhighlights\b",
+    re.IGNORECASE,
+)
+
+
+def is_filler(title: str, summary: str, official: bool) -> bool:
+    """A release that only says "bug fixes", or an authority's look-back."""
+    words = re.findall(r"[a-z]+", (summary or "").lower())
+    if words and _ROUTINE_CORE.intersection(words) and set(words) <= _ROUTINE_WORDS:
+        return True
+    return official and bool(_OVERVIEW_RE.search(title or ""))
 
 
 def configured(config: dict) -> list[dict]:
@@ -178,7 +207,7 @@ def _when(value: str | None) -> datetime | None:
     return parsed
 
 
-def parse_feed(body: bytes, *, techmeme: bool = False) -> list[dict]:
+def parse_feed(body: bytes, *, techmeme: bool = False, full: bool = False) -> list[dict]:
     """Entries of an RSS 2.0, RSS 1.0 or Atom document."""
     if b"<!ENTITY" in body[:4000]:
         raise ValueError("feed declares XML entities")
@@ -207,10 +236,14 @@ def parse_feed(body: bytes, *, techmeme: bool = False) -> list[dict]:
         title = _plain(fields.get("title"))
         if not title:
             continue
+        if full:
+            # "encoded" is RSS content:encoded, the whole article.
+            raw = fields.get("encoded") or fields.get("content") or raw
+            raw = re.sub(r"(?is)<(script|style)\b.*?</\1\s*>", " ", raw)
         items.append({
             "guid": fields.get("guid") or fields.get("id") or link or title,
             "title": title,
-            "summary": _plain(raw)[:1000],
+            "summary": _plain(raw)[:MAX_LETTER_TEXT if full else 1000],
             "url": link if link.startswith(("http://", "https://")) else None,
             "at": _when(fields.get("pubDate") or fields.get("updated")
                         or fields.get("published") or fields.get("date")),
@@ -275,6 +308,7 @@ def parse_polymarket(events: list) -> list[dict]:
             "url": f"https://polymarket.com/event/{event.get('slug') or event['id']}",
             "low_priority": bool(
                 _SPORT_WEATHER_RE.search(" ".join(tags)) or _PRICE_LEVEL_RE.search(question)
+                or _COUNT_NOISE_RE.search(question)
             ),
         })
     return rows
@@ -306,11 +340,12 @@ def fetch(source: dict) -> list[dict]:
         url = source["url"] or (TECHMEME_URL if kind == "techmeme" else None)
         if not url:
             raise ValueError("source has no url")
-        return parse_feed(fetch_bytes(client, url), techmeme=kind == "techmeme")
+        return parse_feed(fetch_bytes(client, url), techmeme=kind == "techmeme",
+                          full=kind == "newsletter")
 
 
 def _insert(conn, source: dict, guid: str, text: str, url: str | None, at: datetime | None,
-            now: datetime, low: bool = False) -> bool:
+            now: datetime, low: bool = False, letter: bool = False) -> bool:
     key = processor.extract_signal_hash(guid)
     if conn.execute(
         "SELECT 1 FROM messages WHERE source_id = ? AND message_hash = ?", (source["id"], key)
@@ -320,10 +355,10 @@ def _insert(conn, source: dict, guid: str, text: str, url: str | None, at: datet
         """
         INSERT INTO messages (source_id, source_name, group_name, type, raw_text,
                               message_hash, url, published_at, received_at, low_priority)
-        VALUES (?, ?, ?, 'news', ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (source["id"], source["name"], source["group"], text[:MAX_TEXT], key, url,
-         min(at or now, now), now, low),
+        (source["id"], source["name"], source["group"], "newsletter" if letter else "news",
+         text[:MAX_LETTER_TEXT if letter else MAX_TEXT], key, url, min(at or now, now), now, low),
     )
     return True
 
@@ -377,7 +412,11 @@ def store(conn, config: dict, source: dict, items: list[dict], now: datetime,
         # Status pages rewrite an incident in place; its resolution is stored too.
         if "resolved" in text.lower():
             guid += "#resolved"
-        stored += _insert(conn, source, guid, text, item["url"], item["at"], now)
+        stored += _insert(
+            conn, source, guid, text, item["url"], item["at"], now,
+            low=is_filler(item["title"], item["summary"], source.get("official", False)),
+            letter=source["kind"] == "newsletter",
+        )
     conn.commit()
     return stored
 

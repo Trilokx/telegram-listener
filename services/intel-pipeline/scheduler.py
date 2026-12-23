@@ -506,6 +506,8 @@ def hub_messages(since_hours: int = 24, q: str | None = None, source: str | None
         params.append(max(1, min(limit, 500)))
         rows = _rows(conn, sql, params, ("id", "source_id", "source_name", "group_name",
                                          "text", "url", "published_at"))
+        for row in rows:  # newsletters are stored in full
+            row["text"] = (row["text"] or "")[:sources.MAX_TEXT]
         # Agents are models: llm_enabled: false sources stay out.
         return [row for row in rows if processor._channel_allows_llm(
             config, row["source_id"], row["group_name"] or "")]

@@ -36,7 +36,9 @@ _OUTAGE_RE = re.compile(r"\b(outage|elevated errors?|degraded|unavailable|down)\
 def _words(text: str, words: list[str]) -> str | None:
     lowered = text.lower()
     return next(
-        (w for w in words if re.search(rf"\b{re.escape(w.lower())}\b", lowered)), None
+        (w for w in words if re.search(
+            rf"\b{re.escape(w.lower().rstrip('*'))}{chr(92) + 'w*' if w.endswith('*') else ''}\b",
+            lowered)), None
     )
 
 
@@ -66,21 +68,50 @@ def fixed_event(story: dict, official: set[str], rules: dict, now: datetime) -> 
     return None
 
 
-def cluster(story: dict, rules: dict) -> tuple[list[dict], int] | None:
+def cluster(story: dict, rules: dict, channels: int | None = None,
+            enough: int | None = None) -> tuple[list[dict], int] | None:
     """Rule b: enough channels within the window. Returns them and their origins."""
+    channels = channels or rules["cluster_channels"]
+    enough = enough or rules["cluster_origins"]
     window = timedelta(minutes=rules["cluster_minutes"])
     messages = story["messages"]
     best = None
     for start, first in enumerate(messages):
         inside = [m for m in messages[start:] if m["at"] - first["at"] <= window]
-        if len({m["source_id"] for m in inside}) < rules["cluster_channels"]:
+        if len({m["source_id"] for m in inside}) < channels:
             continue
         origins = textmatch.count_origins(inside)
         if best is None or origins > best[1]:
             best = (inside, origins)
-        if origins >= rules["cluster_origins"]:
+        if origins >= enough:
             break
     return best
+
+
+def judge_cluster(story: dict, text: str, rules: dict) -> tuple[str, str] | None:
+    """Rule b: ("would_alert" or "rejected", reason), or None when too few report it.
+
+    The usual bar is several channels on an impact subject. A headline that names
+    a grave event needs fewer channels.
+    """
+    found = cluster(story, rules)
+    reason = None
+    if found:
+        inside, origins = found
+        if origins < rules["cluster_origins"]:
+            reason = "several channels but one origin"
+        elif not _words(text, rules["impact_words"]):
+            reason = "no impact subject"
+        else:
+            channels = len({m["source_id"] for m in inside})
+            return "would_alert", f"{channels} channels within {rules['cluster_minutes']} minutes"
+    if _words(story["headline"], rules["severe_words"]):
+        grave = cluster(story, rules, rules["severe_channels"], rules["severe_origins"])
+        if grave and grave[1] >= rules["severe_origins"]:
+            channels = len({m["source_id"] for m in grave[0]})
+            return "would_alert", (f"grave event, {channels} channels within "
+                                   f"{rules['cluster_minutes']} minutes")
+    return ("rejected", reason) if reason else None
 
 
 def price_shocks(candles: list[dict], rules: dict) -> list[dict]:
@@ -204,21 +235,15 @@ def evaluate(conn, config: dict, current: list[dict], moves: list[dict],
         if event:
             _decide(conn, hub, story["id"], "a", event, story["headline"], text, now)
             continue
-        found = cluster(story, rules) if len(story["messages"]) >= rules["cluster_channels"] else None
-        if not found:
+        if len(story["messages"]) < min(rules["cluster_channels"], rules["severe_channels"]):
             continue
-        inside, origins = found
-        channels = len({m["source_id"] for m in inside})
-        if origins < rules["cluster_origins"]:
-            _log(conn, story["id"], "b", "rejected", "several channels but one origin", "none",
-                 story["headline"], now)
-        elif not _words(text, rules["impact_words"]):
-            _log(conn, story["id"], "b", "rejected", "no impact subject", "none",
-                 story["headline"], now)
+        judged = judge_cluster(story, text, rules)
+        if judged is None:
+            continue
+        if judged[0] == "rejected":
+            _log(conn, story["id"], "b", "rejected", judged[1], "none", story["headline"], now)
         else:
-            _decide(conn, hub, story["id"], "b",
-                    f"{channels} channels within {rules['cluster_minutes']} minutes",
-                    story["headline"], text, now)
+            _decide(conn, hub, story["id"], "b", judged[1], story["headline"], text, now)
     for move in moves:
         label = f"{move['symbol']} {move['pct']:+.1f}% in 15 minutes ({move['at']:%d-%m %H:%M} UTC)"
         news = next(

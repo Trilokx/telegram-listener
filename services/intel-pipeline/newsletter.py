@@ -11,6 +11,7 @@ import logging
 from datetime import datetime, timedelta
 
 import hubconfig
+import processor
 import sources
 import stories
 import storage
@@ -54,6 +55,33 @@ def candidates(conn, config: dict, now: datetime, *, for_model: bool = False) ->
     return found[: hub["newsletter"]["candidates"]]
 
 
+def letters(conn, config: dict, now: datetime) -> list[dict]:
+    """Newsletters since the previous selection, newest first, a few per source.
+
+    Their ids are negative message ids, so they cannot collide with story ids.
+    """
+    spec = hubconfig.settings(config)["newsletter"]
+    rows = conn.execute(
+        """
+        SELECT id, source_id, source_name, group_name, raw_text, url FROM messages
+        WHERE type = 'newsletter' AND url IS NOT NULL AND received_at >= ? AND received_at <= ?
+        ORDER BY published_at DESC, id DESC
+        """,
+        (_period_start(conn, now), now),
+    ).fetchall()
+    off = sources.disabled_ids(conn)
+    used: dict[str, int] = {}
+    found = []
+    for msg_id, source_id, name, group, text, url in rows:
+        if (source_id in off or used.get(source_id, 0) >= spec["letters_per_source"]
+                or not processor._channel_allows_llm(config, source_id, group or "")):
+            continue
+        used[source_id] = used.get(source_id, 0) + 1
+        found.append({"id": -msg_id, "source": name, "text": text, "links": [url],
+                      "work": group in spec["work_groups"]})
+    return found[: spec["letters"]]
+
+
 def editor_job(conn, config: dict, now: datetime | None = None) -> dict | None:
     """What the host editor needs, or None when there is nothing to do now."""
     now = now or hubconfig.utcnow()
@@ -68,7 +96,8 @@ def editor_job(conn, config: dict, now: datetime | None = None) -> dict | None:
         "SELECT variant FROM editor_picks WHERE day = ?", (day,)).fetchall()}
     missing = [v for v in VARIANTS if v not in done]
     pool = candidates(conn, config, now, for_model=True)
-    if not missing or not pool:
+    mail = letters(conn, config, now)
+    if not missing or not (pool or mail):
         return None
     feedback = {"useful": [], "noise": []}
     for vote, text in conn.execute(
@@ -85,6 +114,8 @@ def editor_job(conn, config: dict, now: datetime | None = None) -> dict | None:
         "day": day,
         "variants": missing,
         "points": hub["newsletter"]["points"],
+        "work_points": hub["newsletter"]["work_points"],
+        "work_focus": hub["newsletter"]["work_focus"],
         "feedback": feedback,
         "candidates": [
             {
@@ -93,11 +124,21 @@ def editor_job(conn, config: dict, now: datetime | None = None) -> dict | None:
                 "independent_origins": s["origins"],
                 "official": s["official"],
                 "sources": s["sources"][:5],
-                "text": s["messages"][0]["text"][:600],
+                "text": textmatch.strip_residue(s["messages"][0]["text"])[:600],
                 "latest": s["messages"][-1]["text"][:300] if len(s["messages"]) > 1 else "",
                 "links": s["links"][:4],
             }
             for s in pool
+        ] + [
+            {
+                "story_id": item["id"],
+                "newsletter": True,
+                "work": item["work"],
+                "sources": [item["source"]],
+                "text": item["text"][: hub["newsletter"]["letter_chars"]],
+                "links": item["links"],
+            }
+            for item in mail
         ],
     }
 
@@ -119,7 +160,8 @@ def validate(conn, config: dict, points, now: datetime) -> list[dict]:
         s["id"]: s for s in stories.load(conn, config, start, story_ids=ids)
         if s["llm_allowed"] and s["last_seen"] >= start
     }
-    accepted, seen = [], set()
+    known.update({item["id"]: item for item in letters(conn, config, now)})
+    accepted, seen, work_left = [], set(), hub["newsletter"]["work_points"]
     for point in points if isinstance(points, list) else []:
         if not isinstance(point, dict):
             continue
@@ -127,6 +169,11 @@ def validate(conn, config: dict, points, now: datetime) -> list[dict]:
         what = _sentence(point.get("what"), MAX_WHAT)
         if story is None or story["id"] in seen or not what:
             continue
+        # The source group or the editor may mark a point as being about work.
+        if story.get("work") or point.get("work") is True:
+            if work_left <= 0:
+                continue
+            work_left -= 1
         link = point.get("link")
         if link not in story["links"]:
             link = story["links"][0] if story["links"] else None
@@ -215,6 +262,7 @@ def keyboard(story_ids: list[int]) -> list[list[dict]]:
         [{"text": f"{number} {icon}", "callback_data": f"{code}:{story_id}"}
          for code, icon in (("u", "👍"), ("n", "👎"), ("m", "🔕"), ("i", "🔍"))]
         for number, story_id in enumerate(story_ids, 1)
+        if story_id > 0  # a newsletter point has no story to vote on
     ]
 
 

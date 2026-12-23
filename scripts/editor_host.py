@@ -34,6 +34,12 @@ matters in the world regardless of the reader's interests, 40% the reader's own
 interests, and 20% discovery: something relevant they would not have looked for.
 Prefer several independent origins and official sources; skip rumour, promotion
 and price chatter. Fewer points are better than weak ones.
+Candidates marked "newsletter" are long pieces by one author: take out the one
+concrete point that is news or directly useful, never a summary of the piece,
+and link to it. Skip them when they hold no such point.
+At most {work_points} point may be about work and running a business; mark it with
+"work": true. Include one only when it is real news or directly applicable, never
+to fill the bulletin. {work_focus}
 For each point write "what" (one factual sentence, at most 180 characters), "why"
 (why it matters, at most 200 characters) and "link" (copied exactly from that
 story's links). No links inside the text. Claim nothing the story does not say.
@@ -44,9 +50,10 @@ SCHEMA = {
     "required": ["points"],
     "properties": {"points": {"type": "array", "items": {
         "type": "object",
-        "required": ["story_id", "what", "why", "link"],
+        "required": ["story_id", "what", "why", "link", "work"],
         "properties": {"story_id": {"type": "integer"}, "what": {"type": "string"},
-                       "why": {"type": "string"}, "link": {"type": "string"}},
+                       "why": {"type": "string"}, "link": {"type": "string"},
+                       "work": {"type": "boolean"}},
     }}},
 }
 
@@ -141,7 +148,9 @@ def main() -> int:
     if not job:
         return 0
     profile = Path(args.profile).expanduser().read_text() if args.profile else None
-    system = SYSTEM.format(points=job["points"], language=args.language)
+    system = SYSTEM.format(
+        points=job["points"], language=args.language,
+        work_points=job["work_points"], work_focus=job["work_focus"])
     argv = command(args.claude, args.model, system)
     failed = 0
     for variant in job["variants"]:

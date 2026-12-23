@@ -420,3 +420,118 @@ def test_agents_do_not_see_sources_closed_to_models(path, monkeypatch):
     monkeypatch.setattr(scheduler.ingest, "load_config", lambda: CONFIG)
     assert scheduler.hub_messages()["count"] == 1
     assert scheduler.hub_stories()["count"] == 1
+
+
+LETTERS = {
+    "groups": {"world": {"channels": []}},
+    "sources": [
+        {"key": f"letter{n}", "name": f"Letter {n}", "kind": "newsletter",
+         "url": f"https://example.org/{n}.xml", "group": "work"}
+        for n in (1, 2, 3)
+    ],
+    "hub": {"enabled": True},
+}
+
+LETTER_FEED = b"""<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><item>
+<title>What the new harbour rules mean for small firms</title><link>https://example.org/post</link>
+<description>Teaser only</description>
+<content:encoded><![CDATA[<style>p{}</style><p>""" + b"long body " * 900 + b"""the end</p>]]></content:encoded>
+</item></channel></rss>"""
+
+
+def test_newsletter_is_stored_in_full_but_never_becomes_a_story(path):
+    entry = sources.parse_feed(LETTER_FEED, full=True)[0]
+    assert entry["summary"].startswith("long body") and entry["summary"].endswith("the end")
+    conn = duckdb.connect(path)
+    for source in sources.configured(LETTERS):
+        source["id"] = f"src:{source['key']}"
+        assert sources.store(conn, LETTERS, source, [{**entry, "at": NOW}], NOW) == 1
+        assert sources.store(conn, LETTERS, source, [{**entry, "at": NOW}], NOW) == 0
+    processor.dedup_pending(conn, run_id="t")
+    assert conn.execute("SELECT count(*) FROM stories").fetchone()[0] == 0
+    assert conn.execute("SELECT min(length(raw_text)) FROM messages").fetchone()[0] > 9000
+    assert stories.load(conn, LETTERS, NOW - timedelta(days=1)) == []
+
+
+def test_editor_gets_shortened_newsletters_and_one_work_point(path):
+    conn = duckdb.connect(path)
+    for source in sources.configured(LETTERS):
+        source["id"] = f"src:{source['key']}"
+        item = {"guid": source["key"], "title": f"Piece from {source['name']}",
+                "summary": "word " * 3000, "url": f"https://example.org/{source['key']}", "at": NOW}
+        sources.store(conn, LETTERS, source, [item], NOW)
+    job = newsletter.editor_job(conn, LETTERS, datetime(2026, 3, 4, 6, 0))
+    assert job is None  # received after that moment
+    early = datetime(2026, 3, 5, 6, 0)
+    job = newsletter.editor_job(conn, LETTERS, early)
+    assert job["work_points"] == 1 and len(job["candidates"]) == 3
+    assert all(c["story_id"] < 0 and len(c["text"]) <= 3000 for c in job["candidates"])
+    points = [{"story_id": c["story_id"], "what": "A concrete change.", "why": "",
+               "link": "https://elsewhere.example/x"} for c in job["candidates"]]
+    kept = newsletter.validate(conn, LETTERS, points, early)
+    assert [(p["story_id"], p["link"]) for p in kept] == [
+        (job["candidates"][0]["story_id"], job["candidates"][0]["links"][0])]
+    assert newsletter.keyboard([kept[0]["story_id"]]) == []
+    body, _ids, mode = newsletter.compose(conn, LETTERS, datetime(2026, 3, 5, 6, 15))
+    assert mode == "rules" and "Piece from" not in body
+
+
+@pytest.mark.parametrize("title, summary, official, filler", [
+    ("v2.1.357", "What's changed Bug fixes and reliability improvements", True, True),
+    ("v2.2.0", "What's changed Added a flag; bug fixes", True, False),
+    ("Agency Highlights 2025 Accomplishments", "", True, True),
+    ("Agency sues a state over event contracts", "", True, False),
+    ("Festival highlights 2026", "", False, False),
+])
+def test_filler_is_not_published(title, summary, official, filler):
+    assert sources.is_filler(title, summary, official) is filler
+
+
+@pytest.mark.parametrize("question, noise", [
+    ("Will Alex Doe post 100-119 social posts from March 1 to March 8?", True),
+    ("Will Alex Doe post 200+ tweets this week?", True),
+    ("Will Alex Doe say \"tariff\" during the speech?", True),
+    ("Will Alex Doe resign by December 31?", False),
+])
+def test_prediction_markets_about_post_counts_are_low_priority(question, noise):
+    rows = sources.parse_polymarket([{"id": 1, "markets": [{"question": question}]}])
+    assert rows[0]["low_priority"] is noise
+
+
+@pytest.mark.parametrize("line", [
+    "Firm commits money to a partnership — link | AI comment",
+    "Firm commits money to a partnership - Source",
+    "Firm commits money to a partnership (@somehandle)",
+    "Firm commits money to a partnership\n\nSource",
+])
+def test_channel_footers_leave_headlines(line):
+    assert stories.headline(line) == "Firm commits money to a partnership"
+    assert textmatch.strip_residue("Strikes expected — NYT") == "Strikes expected — NYT"
+
+
+def _story(*messages):
+    return {"headline": messages[0][1], "messages": [
+        {"source_id": source, "source": source, "text": text, "url": None, "at": NOW}
+        for source, text in messages]}
+
+
+def test_grave_headline_needs_fewer_channels_but_still_two_origins():
+    rules = hubconfig.settings(CONFIG)["now"]
+
+    def judge(story):
+        text = " ".join(m["text"] for m in story["messages"])
+        return alerts.judge_cluster(story, text, rules)
+
+    grave = _story(("a", "Harbour network breached by intruders overnight"),
+                   ("b", "Port confirms its systems were entered, ships are waiting outside"))
+    assert judge(grave)[0] == "would_alert"
+    quoted = _story(("a", "Harbour network breached, NBC reports"),
+                    ("b", "Intruders in harbour systems - NBC"))
+    assert judge(quoted) is None
+    mild = _story(("a", "Harbour fees go up next month"),
+                  ("b", "Port announces higher charges for visiting ships"))
+    assert judge(mild) is None
+    three = _story(("a", "Port company reports a material weakness in its books"),
+                   ("b", "Auditors flag the harbour firm's accounts"),
+                   ("c", "Board of the harbour operator meets on reporting controls"))
+    assert judge(three)[0] == "would_alert"

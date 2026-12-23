@@ -21,7 +21,7 @@ def message_link(source_id: str, message_hash: str | None, url: str | None) -> s
 
 def headline(text: str, limit: int = 180) -> str:
     """First meaningful line of a message, without links."""
-    for line in textmatch.URL_RE.sub("", text or "").splitlines():
+    for line in textmatch.strip_residue(textmatch.URL_RE.sub("", text or "")).splitlines():
         line = line.strip(" *_#>-|•")
         if len(line) >= 8:
             return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"

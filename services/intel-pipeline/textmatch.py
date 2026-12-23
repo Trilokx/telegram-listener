@@ -33,6 +33,17 @@ _STOP = frozenset(
 _ATTRIBUTION_RES = (
     re.compile(r"(?:-|–|—|:)\s*([A-Z][A-Z0-9&. ]{1,24}[A-Z0-9])\s*\.?\s*$", re.MULTILINE),
     re.compile(r"\b(?:according to|per|source:|via)\s+@?([A-Z][\w&.]{2,24})"),
+    # "NBC reports": outlets written as initials, or a few well-known names.
+    re.compile(r"\b(?!(?:US|UK|EU|UN)\b)([A-Z]{2,6}|Reuters|Bloomberg|Axios|Politico|Semafor)"
+               r"\s+(?:reports|reported)\b"),
+)
+# Footers that channels glue to a headline: "— link | AI comment", a bare "Source"
+# line, their own handle.
+_RESIDUE_RES = (
+    re.compile(r"\s*[—–|-]?\s*\b(link|source)\s*\|\s*ai comment\b.*$", re.IGNORECASE | re.MULTILINE),
+    re.compile(r"\s+[—–|-]\s*(link|source)\s*$", re.IGNORECASE | re.MULTILINE),
+    re.compile(r"^\s*(source|link|ai comment)\s*$", re.IGNORECASE | re.MULTILINE),
+    re.compile(r"\s*\(@\w+\)\s*$|\s+@\w+\s*$", re.MULTILINE),
 )
 _TRACKING = ("utm_", "ref", "fbclid", "gclid", "s", "t", "si")
 
@@ -65,6 +76,13 @@ def external_links(text: str) -> list[str]:
         if link not in links:
             links.append(link)
     return links
+
+
+def strip_residue(text: str) -> str:
+    """Text without channel footers."""
+    for pattern in _RESIDUE_RES:
+        text = pattern.sub("", text or "")
+    return text
 
 
 def clean(text: str) -> str:

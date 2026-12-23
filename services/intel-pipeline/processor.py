@@ -596,7 +596,7 @@ def dedup_pending(conn, cursor: int = 0, run_id: str = "manual") -> int:
     rows = conn.execute(
         """
         SELECT id, source_id, group_name, raw_text,
-               COALESCE(published_at, received_at), url
+               COALESCE(published_at, received_at), url, type
         FROM messages
         WHERE id > ?
           AND NOT EXISTS (
@@ -610,8 +610,10 @@ def dedup_pending(conn, cursor: int = 0, run_id: str = "manual") -> int:
     matcher = StoryMatcher()
     if rows:
         matcher.load(conn, rows[0][4], exclusions)
-    for msg_id, source_id, group_name, raw_text, received_at, url in rows:
-        if group_name in hidden_groups or str(source_id) in hidden_channels:
+    for msg_id, source_id, group_name, raw_text, received_at, url, kind_of in rows:
+        # Newsletters are material for the editor only: no story, no post, no origin.
+        if (kind_of == "newsletter" or group_name in hidden_groups
+                or str(source_id) in hidden_channels):
             _mark_apart(conn, msg_id, run_id)
             cursor = max(cursor, msg_id)
             continue

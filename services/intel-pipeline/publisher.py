@@ -29,8 +29,10 @@ def render(story: dict, hub: dict) -> str:
     labels = hub["labels"]
     first = story["messages"][0]
     lines = [story["headline"]]
-    body = " ".join(first["text"].replace(story["headline"].rstrip("…"), "", 1).split())
-    body = stories.textmatch.URL_RE.sub("", body).strip(" *_-|•")
+    text = stories.textmatch.strip_residue(first["text"])
+    body = " ".join(text.replace(story["headline"].rstrip("…"), "", 1).split())
+    body = stories.textmatch.URL_RE.sub("", body)
+    body = stories.textmatch.strip_residue(body).strip(" *_—–-|•")
     if len(body) > 40:
         lines += ["", body if len(body) <= 400 else body[:399].rstrip() + "…"]
     updates = [m for m in story["messages"][1:] if m["kind"] == "update"]

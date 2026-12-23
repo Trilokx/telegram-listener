@@ -57,6 +57,15 @@ DEFAULTS = {
         "points": 5,
         "candidates": 60,
         "editor_lead_minutes": 45,
+        # Newsletters offered to the editor, and how much of each.
+        "letters": 15,
+        "letters_per_source": 2,
+        "letter_chars": 3000,
+        # At most this many points about work and running a business. "work_groups"
+        # are the source groups that are about it; "work_focus" tells the editor more.
+        "work_points": 1,
+        "work_groups": ["work"],
+        "work_focus": "",
     },
     "now": {
         "daily_cap": 3,
@@ -67,11 +76,31 @@ DEFAULTS = {
         "cluster_minutes": 15,
         "cluster_channels": 3,
         "cluster_origins": 2,
+        # A trailing "*" matches any ending of the word. Grouped by kind of event.
         "impact_words": [
-            "war", "attack", "strike", "missile", "invasion", "nuclear", "ceasefire",
-            "rate", "rates", "hack", "exploit", "halt", "halted", "sanctions", "default",
-            "bankruptcy", "outage", "emergency", "explosion", "earthquake",
+            # conflict and disaster
+            "war", "attack*", "airstrike*", "strikes", "missile*", "invasion", "invade*",
+            "nuclear", "ceasefire", "coup", "assassinat*", "explosion*", "earthquake*",
+            "emergency",
+            # death and departure of people in charge
+            "dies", "died", "death of", "passing of", "passed away", "resign*",
+            "steps down", "ousted", "arrested",
+            # security
+            "hack*", "breach*", "exploit*", "cyberattack*",
+            # policy and prices
+            "rate", "rates", "inflation", "cpi", "tariff*", "sanction*",
+            # an institution in trouble
+            "default*", "bankrupt*", "insolven*", "fraud", "restat*", "material weakness*",
+            "bailout", "collapse*", "halt*", "crash*", "outage*",
         ],
+        # Grave enough for fewer channels, when the headline itself says it.
+        "severe_words": [
+            "dies", "died", "passed away", "passing of", "assassinat*", "invasion", "invade*",
+            "coup", "declares war", "nuclear strike*", "missile strike*", "hacked", "breach*",
+            "cyberattack*", "bankrupt*", "earthquake*", "state of emergency",
+        ],
+        "severe_channels": 2,
+        "severe_origins": 2,
         "crisis_words": [
             "invasion", "declares war", "nuclear strike", "missile strike",
             "systemic", "state of emergency",
