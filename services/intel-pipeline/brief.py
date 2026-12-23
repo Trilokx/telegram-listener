@@ -225,6 +225,8 @@ def agenda(conn, config: dict, now: datetime) -> list[tuple[str, list[dict]]]:
             for at, title, source in rows:
                 for old, new in spec["words"].items():
                     title = title.replace(old, new)
+                if hub["brief"]["decimal_comma"]:
+                    title = re.sub(r"(?<=\d)\.(?=\d)", ",", title)
                 page = spec["pages"].get(source) or {}
                 line = timed.setdefault(f"{hubconfig.to_local(at, hub):%H:%M}|{source}", {
                     "titles": [], "url": page.get("url"), "name": page.get("name", source)})

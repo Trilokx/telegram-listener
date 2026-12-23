@@ -60,8 +60,9 @@ VOICES are opinions of people who trade, never facts. The reader does not want b
 signals: he wants to know how the market feels and how experienced people think.
 "mood": one line on the state of the market as these voices describe it, or empty.
 "insights": at most two, each a line of thought of one person in plain words, with the
-reasoning, not only bullish or bearish; show it when they disagree. "voice_id" is the
-id of that message. Skip bare calls, contract addresses, targets without reasoning,
+reasoning, not only bullish or bearish; show it when they disagree. Someone saying what
+they do differently, what goes wrong for them or what they see in their own trading is
+such a line of thought. "voice_id" is the id of that message. Skip bare calls, contract addresses, targets without reasoning,
 profit screenshots, adverts and referral links. State nobody's experience or results.
 When nobody says anything worth reading, leave insights empty.
 
@@ -71,7 +72,7 @@ you describe; never convert, round or compute. No links inside texts. Claim noth
 the source does not say. Never advise buying or selling anything.
 Set "belang" to "hoog" only for news the reader should not miss, else "normaal". In
 "uitzoeken", for at most one point of the bulletin, say why it is worth a closer
-look; leave it empty otherwise."""
+look, without adding facts of your own; leave it empty otherwise."""
 
 _TEXT = {"type": "string"}
 SCHEMA = {
