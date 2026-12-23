@@ -254,8 +254,9 @@ only the variables named in [docker-compose.yml](docker-compose.yml).
 | `GATEWAY_MAX_MEDIA_BYTES` | no | `5242880` | Maximum media payload forwarded to subscribers. |
 | `TL_RUNTIME_DIR` | no | `~/.local/state/telegram-listener` | Host directory holding config, database and session. |
 | `HOST_UID` / `HOST_GID` | no | `1000` / `1000` | Host UID/GID for bind mounts and container processes. |
-| `OPENROUTER_API_KEY` | yes | — | OpenRouter API key for scoring and story matching. |
-| `OPENROUTER_JEV_MODEL` | yes | — | OpenRouter model ID used for scoring and story matching. |
+| `INTEL_LLM_ENABLED` | no | `false` | Switches the paid OpenRouter model on; off by default. |
+| `OPENROUTER_API_KEY` | if enabled | — | OpenRouter API key for scoring and story matching. |
+| `OPENROUTER_JEV_MODEL` | if enabled | — | OpenRouter model ID used for scoring and story matching. |
 | `OPENROUTER_DATA_COLLECTION` | no | `deny` in Compose | Provider data-collection preference: `deny`, `allow` or empty. |
 | `TELEGRAM_BOT_TOKEN` | together | empty | Bot token for briefings and alerts; configure with the chat ID or leave both empty. |
 | `TELEGRAM_BRIEFING_CHAT_ID` | together | empty | Chat that receives briefings and HIGH-confidence alerts. |
@@ -282,6 +283,13 @@ Both services validate their required environment variables at startup and
 fail fast with a clear error instead of running half-configured. See
 [services/intel-pipeline/.env.example](services/intel-pipeline/.env.example)
 for host-run pipeline defaults.
+
+## News hub
+
+Optionally, the pipeline turns everything it reads into one reading place: a
+private Telegram group with a topic per subject, one message per story and a
+short daily newsletter. It runs without a paid model. See
+[docs/NEWS-HUB.md](docs/NEWS-HUB.md).
 
 ## Usage
 

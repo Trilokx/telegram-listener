@@ -14,11 +14,11 @@ log = logging.getLogger("intel-pipeline")
 
 BASE_DIR = Path(__file__).parent.parent.parent
 REQUIRED_VARS = (
-    "OPENROUTER_API_KEY",
-    "OPENROUTER_JEV_MODEL",
     "INTEL_API_TOKEN",
     "GATEWAY_API_TOKEN",
 )
+# Only needed when the optional paid model is switched on.
+LLM_VARS = ("OPENROUTER_API_KEY", "OPENROUTER_JEV_MODEL")
 
 
 def _int_value(env, name: str, default: int, errors: list[str]) -> int | None:
@@ -46,7 +46,9 @@ def validate_runtime_env(environ: dict | None = None) -> None:
     env = os.environ if environ is None else environ
     errors: list[str] = []
 
-    missing = [name for name in REQUIRED_VARS if not str(env.get(name, "")).strip()]
+    llm = str(env.get("INTEL_LLM_ENABLED", "")).strip().lower() in {"1", "true", "yes"}
+    required = REQUIRED_VARS + (LLM_VARS if llm else ())
+    missing = [name for name in required if not str(env.get(name, "")).strip()]
     if missing:
         errors.append("missing required environment variables: " + ", ".join(missing))
 
@@ -79,6 +81,7 @@ def validate_runtime_env(environ: dict | None = None) -> None:
     for name, default in (
         ("LLM_DAILY_BUDGET_USD", 0.05),
         ("LLM_SCORE_STOP_USD", 0.045),
+        ("LLM_MONTHLY_BUDGET_USD", 1.0),
         ("INTEL_DEDUP_LLM_HOURS", 48),
     ):
         value = _float_value(env, name, default, errors)
@@ -87,7 +90,13 @@ def validate_runtime_env(environ: dict | None = None) -> None:
 
     bot_token = str(env.get("TELEGRAM_BOT_TOKEN", "")).strip()
     chat_id = str(env.get("TELEGRAM_BRIEFING_CHAT_ID", "")).strip()
-    if bool(bot_token) != bool(chat_id):
+    hub_chat = str(env.get("TELEGRAM_HUB_CHAT_ID", "")).strip()
+    owner = str(env.get("TELEGRAM_OWNER_ID", "")).strip()
+    if owner and not owner.isdigit():
+        errors.append("TELEGRAM_OWNER_ID must be a numeric user id")
+    if bot_token and (hub_chat or owner):
+        pass  # news hub: the daily briefing chat is not used
+    elif bool(bot_token) != bool(chat_id):
         errors.append(
             "TELEGRAM_BOT_TOKEN and TELEGRAM_BRIEFING_CHAT_ID must be configured together"
         )

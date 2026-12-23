@@ -6,6 +6,7 @@ it with a one-shot marker (``scripts/init_runtime.sh --new-database``).
 """
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import duckdb
@@ -13,6 +14,8 @@ import duckdb
 from schema import migrate
 
 NEW_DATABASE_MARKER = ".init-new-database"
+# Serialises the jobs that update rows, so two threads never update the same row at once.
+LOCK = threading.RLock()
 
 
 class DatabaseMissing(RuntimeError):

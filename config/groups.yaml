@@ -41,6 +41,45 @@ schedule:
       - general
       - research
 
+# News hub (docs/NEWS-HUB.md): one private Telegram group with a topic per
+# subject. Off by default. Keep your own topics, keywords and sources in the
+# runtime copy of this file, never in the repository.
+hub:
+  enabled: false
+  timezone: Europe/Amsterdam
+
+# Free sources read next to Telegram. kind: rss (also Atom), hackernews,
+# techmeme or polymarket. Check each source's terms before switching it on.
+sources:
+  - key: example-news
+    name: Example news feed
+    kind: rss
+    url: https://feeds.bbci.co.uk/news/world/rss.xml
+    group: world
+    interval_minutes: 5
+    timeout_seconds: 15
+    quiet_after_hours: 12
+    enabled: false
+  - key: hackernews
+    name: Hacker News
+    kind: hackernews
+    group: tech
+    interval_minutes: 15
+    enabled: false
+  - key: techmeme
+    name: Techmeme
+    kind: techmeme
+    group: tech
+    interval_minutes: 15
+    enabled: false
+  - key: polymarket
+    name: Polymarket
+    kind: polymarket
+    group: radar
+    interval_minutes: 5
+    publish_single: true
+    enabled: false
+
 # Retention is the single configuration source for the daily cleanup job
 # (see services/intel-pipeline/retention.py and docs/DATA.md).
 retention:

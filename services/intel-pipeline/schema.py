@@ -100,6 +100,9 @@ def migrate(conn) -> None:
         ("facts", "INTEGER"),
         ("signal", "INTEGER"),
         ("hfs_at", "TIMESTAMP"),
+        ("url", "VARCHAR"),
+        ("published_at", "TIMESTAMP"),
+        ("low_priority", "BOOLEAN"),
     ):
         if name not in message_columns:
             conn.execute(f"ALTER TABLE messages ADD COLUMN {name} {column_type}")
@@ -163,6 +166,29 @@ def migrate(conn) -> None:
         )
         """
     )
+
+    # News hub. Columns that get updated are never indexed (see the note below).
+    for table in (
+        """source_state (source_id VARCHAR PRIMARY KEY, name VARCHAR, kind VARCHAR,
+            url VARCHAR, group_name VARCHAR, enabled BOOLEAN, added_by VARCHAR, spec VARCHAR,
+            last_attempt TIMESTAMP, last_success TIMESTAMP, last_item TIMESTAMP,
+            last_error VARCHAR, failures INTEGER, next_due TIMESTAMP)""",
+        """polymarket_events (event_id VARCHAR PRIMARY KEY, title VARCHAR, category VARCHAR,
+            volume24h DOUBLE, price DOUBLE, change24h DOUBLE, low_priority BOOLEAN,
+            url VARCHAR, updated_at TIMESTAMP)""",
+        """story_posts (story_id BIGINT PRIMARY KEY, topic VARCHAR, chat_message_id BIGINT,
+            content_hash VARCHAR, posted_at TIMESTAMP, updated_at TIMESTAMP)""",
+        """newsletters (day VARCHAR PRIMARY KEY, sent_at TIMESTAMP, chat_message_id BIGINT,
+            mode VARCHAR, body VARCHAR, story_ids VARCHAR)""",
+        """editor_picks (day VARCHAR, variant VARCHAR, points VARCHAR, created_at TIMESTAMP,
+            PRIMARY KEY (day, variant))""",
+        "mutes (story_id BIGINT PRIMARY KEY, subject VARCHAR, until TIMESTAMP)",
+        "investigations (story_id BIGINT PRIMARY KEY, requested_at TIMESTAMP)",
+        """alert_log (story_id BIGINT, rule VARCHAR, decision VARCHAR, reason VARCHAR,
+            delivery VARCHAR, headline VARCHAR, at TIMESTAMP)""",
+        "hub_state (key VARCHAR PRIMARY KEY, value VARCHAR)",
+    ):
+        conn.execute(f"CREATE TABLE IF NOT EXISTS {table}")
 
     for index in (
         "idx_msg_source ON messages(source_id)",

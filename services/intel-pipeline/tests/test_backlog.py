@@ -23,11 +23,12 @@ def conn(monkeypatch, tmp_path):
     monkeypatch.setattr(processor.httpx, "post", paid_call)
     database = duckdb.connect(":memory:")
     migrate(database)
-    for number in range(3):
+    subjects = ("harbour dredging approved", "library opening delayed", "tram line extended")
+    for number, subject in enumerate(subjects):
         database.execute(
             "INSERT INTO messages (source_id, group_name, raw_text, message_hash) "
             "VALUES ('1', 'general', ?, ?)",
-            (f"A generic recent news update number {number}", str(number)),
+            (f"Town council says {subject}", str(number)),
         )
     return database
 

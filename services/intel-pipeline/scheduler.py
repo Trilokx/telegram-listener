@@ -41,11 +41,17 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+import bot
 import briefing
 import durable
+import hub
+import hubconfig
 import ingest
+import newsletter
 import processor
 import retention
+import sources
+import stories as story_view
 import storage
 from runtime_config import validate_runtime_env
 from schema import migrate
@@ -54,6 +60,8 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
+# httpx logs full request URLs, and a Bot API URL contains the token.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("intel-pipeline")
 
 POLL_MIN = int(os.getenv("INTEL_POLL_MINUTES", "5"))
@@ -126,13 +134,13 @@ class FeedbackPayload(BaseModel):
 @app.post("/ingest", dependencies=[Depends(require_auth)])
 def ingest_webhook(payload: IngestPayload):
     """Webhook sink for gateway fan-out — stores raw message in DuckDB as pending."""
-    if not payload.text or len(payload.text) < 20:
-        return {"status": "skipped", "reason": "text too short"}
+    if not payload.text or not payload.text.strip():
+        return {"status": "skipped", "reason": "empty"}
 
     config = ingest.load_config()
     info = ingest.resolve_channel_info(config, payload.channel_id)
     if not processor.should_process_message(
-        payload.text, str(payload.channel_id), info.get("filter", {}) or {}
+        payload.text, str(payload.channel_id), ingest.spam_only(info.get("filter"))
     ):
         return {"status": "skipped", "reason": "filtered"}
 
@@ -144,6 +152,8 @@ def ingest_webhook(payload: IngestPayload):
     )
     conn = briefing.get_db()
     try:
+        if source_id in sources.disabled_ids(conn):
+            return {"status": "skipped", "reason": "switched off"}
         duplicate = conn.execute(
             "SELECT 1 FROM messages WHERE source_id = ? AND message_hash = ?",
             (source_id, message_hash),
@@ -152,15 +162,16 @@ def ingest_webhook(payload: IngestPayload):
             return {"status": "skipped", "reason": "duplicate"}
         conn.execute(
             """INSERT INTO messages
-               (source_id, source_name, group_name, type, raw_text, message_hash)
-               VALUES (?, ?, ?, ?, ?, ?)""",
+               (source_id, source_name, group_name, type, raw_text, message_hash, published_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
             (
                 source_id,
                 payload.channel_name or f"channel_{payload.channel_id}",
                 info["group_name"],
                 info["type"],
-                payload.text[:2000],
+                payload.text[:4096],
                 message_hash,
+                ingest.published_at(payload.timestamp),
             ),
         )
         conn.commit()
@@ -341,6 +352,11 @@ def submit_feedback(payload: FeedbackPayload):
     """Record a vote and adjust the originating source's ranking weight."""
     if payload.msg_id is None and payload.story_id is None:
         raise HTTPException(422, "msg_id or story_id is required")
+    with storage.LOCK:
+        return _record_feedback(payload)
+
+
+def _record_feedback(payload: FeedbackPayload):
     conn = briefing.get_db()
     try:
         if payload.msg_id is not None:
@@ -398,8 +414,24 @@ def briefing_for(group: str, hours: int = 2):
 
 @app.post("/run/{step}", dependencies=[Depends(require_auth)])
 def run_step(step: str):
-    """Trigger a step manually: ingest | classify | morning | evening | alert | cleanup."""
+    """Trigger a step manually: ingest | classify | morning | evening | alert | cleanup,
+    or with the hub enabled: collect | process | newsletter | setup-topics."""
+    if step in {"morning", "evening", "alert"} and hub.enabled():
+        raise HTTPException(status_code=409, detail="replaced by the news hub")
     match step:
+        case "collect":
+            return {"step": step, "sources": hub.collect()}
+        case "process":
+            return {"step": step, **hub.process()}
+        case "newsletter":
+            return {"step": step, "mode": hub.send_newsletter()}
+        case "setup-topics":
+            settings = hub.bot_settings()
+            chat_id = os.getenv("TELEGRAM_HUB_CHAT_ID", "").strip()
+            if not settings or not chat_id:
+                raise HTTPException(409, "bot token, owner id and group id are required")
+            return {"step": step, "topics": bot.setup_topics(
+                briefing.get_db, ingest.load_config(), bot.BotApi(settings[0]), chat_id)}
         case "ingest":
             n = ingest.run_ingest()
             return {"step": step, "stored": n}
@@ -422,6 +454,109 @@ def run_step(step: str):
         case "cleanup":
             return {"step": step, "cleanup": retention.run_cleanup()}
     raise HTTPException(status_code=404, detail=f"unknown step: {step}")
+
+
+# ─── News hub ───────────────────────────────────────────────────────────────
+
+class EditorResult(BaseModel):
+    day: str
+    variant: str
+    points: list
+
+
+def _read(query):
+    conn = briefing.get_db()
+    try:
+        return query(conn, ingest.load_config())
+    finally:
+        conn.close()
+
+
+def _rows(conn, sql: str, params: list, columns: tuple) -> list[dict]:
+    return [dict(zip(columns, row)) for row in conn.execute(sql, params).fetchall()]
+
+
+@app.get("/hub/stories", dependencies=[Depends(require_auth)])
+def hub_stories(since_hours: int = 24, topic: str | None = None, q: str | None = None,
+                limit: int = 50):
+    found = _read(lambda conn, config: story_view.search(
+        conn, config, since_hours=max(1, min(since_hours, 24 * 365)), topic=topic, query=q,
+        limit=max(1, min(limit, 200))))
+    return {"count": len(found), "stories": found}
+
+
+@app.get("/hub/messages", dependencies=[Depends(require_auth)])
+def hub_messages(since_hours: int = 24, q: str | None = None, source: str | None = None,
+                 limit: int = 100):
+    """Every stored message, whether or not it was selected for anything."""
+    def query(conn, config):
+        hidden, params = processor.digest_filter_sql(processor.digest_exclusions(config))
+        sql = f"""SELECT m.id, m.source_id, m.source_name, m.group_name, m.raw_text, m.url,
+                         COALESCE(m.published_at, m.received_at)::VARCHAR
+                  FROM messages m WHERE COALESCE(m.published_at, m.received_at) > ?{hidden}"""
+        params = [hubconfig.utcnow() - timedelta(hours=max(1, min(since_hours, 24 * 365))),
+                  *params]
+        if q:
+            sql += " AND contains(lower(m.raw_text), lower(?))"
+            params.append(q)
+        if source:
+            sql += " AND (m.source_id = ? OR lower(m.source_name) = lower(?))"
+            params += [source, source]
+        sql += " ORDER BY COALESCE(m.published_at, m.received_at) DESC LIMIT ?"
+        params.append(max(1, min(limit, 500)))
+        return _rows(conn, sql, params, ("id", "source_id", "source_name", "group_name",
+                                         "text", "url", "published_at"))
+    found = _read(query)
+    return {"count": len(found), "messages": found}
+
+
+@app.get("/hub/sources", dependencies=[Depends(require_auth)])
+def hub_sources():
+    def query(conn, config):
+        columns = ("source_id", "name", "kind", "enabled", "last_success", "last_item",
+                   "last_error", "failures")
+        found = _rows(conn, "SELECT source_id, name, kind, enabled, last_success::VARCHAR, "
+                      "last_item::VARCHAR, last_error, failures FROM source_state ORDER BY 1",
+                      [], columns)
+        return {"sources": found, "health": sources.health(conn, config)}
+    return _read(query)
+
+
+@app.get("/hub/newsletter", dependencies=[Depends(require_auth)])
+def hub_newsletter():
+    def query(conn, _config):
+        sent = _rows(conn, "SELECT day, mode, body, sent_at::VARCHAR FROM newsletters "
+                     "ORDER BY day DESC LIMIT 1", [], ("day", "mode", "body", "sent_at"))
+        picks = _rows(conn, "SELECT day, variant, points FROM editor_picks ORDER BY day DESC, "
+                      "variant LIMIT 2", [], ("day", "variant", "points"))
+        return {"newsletter": sent[0] if sent else None, "selections": picks}
+    return _read(query)
+
+
+@app.get("/hub/alerts", dependencies=[Depends(require_auth)])
+def hub_alerts(limit: int = 100):
+    """The Now shadow log: what would have been reported, and what was rejected."""
+    found = _read(lambda conn, _config: _rows(
+        conn, "SELECT at::VARCHAR, decision, rule, reason, delivery, story_id, headline "
+        "FROM alert_log ORDER BY at DESC LIMIT ?", [max(1, min(limit, 1000))],
+        ("at", "decision", "rule", "reason", "delivery", "story_id", "headline")))
+    return {"count": len(found), "alerts": found}
+
+
+@app.get("/newsletter/editor-job", dependencies=[Depends(require_auth)])
+def editor_job():
+    return {"job": _read(newsletter.editor_job)}
+
+
+@app.post("/newsletter/editor-result", dependencies=[Depends(require_auth)])
+def editor_result(payload: EditorResult):
+    with storage.LOCK:
+        try:
+            kept = _read(lambda conn, config: newsletter.accept(
+                conn, config, payload.day, payload.variant, payload.points))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+    return {"kept": kept}
 
 
 # ─── Scheduler ──────────────────────────────────────────────────────────────
@@ -447,6 +582,8 @@ def start_scheduler():
     sched = BackgroundScheduler(timezone="UTC")
     sched.add_job(_safe(lambda: ingest.run_ingest(), "ingest"),
                   trigger="interval", minutes=POLL_MIN, id="ingest")
+    if hub.enabled():
+        return _start_hub_jobs(sched)
     sched.add_job(_safe(_run_classify, "classify"),
                   trigger="cron", hour=",".join(str(hour) for hour in SCORE_HOURS),
                   minute=0, id="classify")
@@ -464,6 +601,24 @@ def start_scheduler():
         "scheduler started: poll=%dm score=%s UTC alert=%dm morning=%02d:00 evening=%02d:00 cleanup=%02d:15 UTC",
         POLL_MIN, SCORE_HOURS, ALERT_MIN, MORNING_HOUR, EVENING_HOUR, int(cleanup_hour),
     )
+    return sched
+
+
+def _start_hub_jobs(sched):
+    """The hub replaces the scoring, briefing and alert jobs: nothing here can ping."""
+    sched.add_job(_safe(hub.collect, "collect"), trigger="interval", minutes=1, id="collect")
+    sched.add_job(_safe(hub.process, "process"), trigger="interval", minutes=2, id="process")
+    sched.add_job(_safe(hub.send_newsletter, "newsletter"),
+                  trigger="interval", minutes=1, id="newsletter")
+    if processor.llm_enabled():
+        sched.add_job(_safe(_run_classify, "classify"), trigger="cron",
+                      hour=",".join(str(hour) for hour in SCORE_HOURS), minute=0, id="classify")
+    cleanup_hour = int(retention.load_retention_config().get("cleanup_hour_utc", 3))
+    sched.add_job(_safe(retention.run_cleanup, "cleanup"),
+                  trigger="cron", hour=cleanup_hour, minute=15, id="cleanup")
+    hub.start_bot()
+    sched.start()
+    log.info("news hub started: poll=%dm cleanup=%02d:15 UTC", POLL_MIN, cleanup_hour)
     return sched
 
 

@@ -22,6 +22,12 @@ Dependencies are installed at build or test time from the pinned versions in
 `services/*/requirements.txt`; their full license texts are shipped in the
 corresponding packages.
 
+## Adapted code
+
+The Hacker News, Techmeme and Polymarket field mappings in
+`services/intel-pipeline/sources.py` follow the connectors of
+[omni-scraper-mcp](https://github.com/Trilokx/omni-scraper-mcp) (MIT).
+
 ## Fonts, icons and media
 
 | Item | License | Source |

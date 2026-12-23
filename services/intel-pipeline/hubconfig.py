@@ -1,0 +1,160 @@
+"""Settings of the news hub: the ``hub`` and ``sources`` blocks of groups.yaml."""
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+# Topics that exist besides the configured story topics: "now" stays in shadow and
+# "newsletter" holds the daily selection.
+FIXED_TOPICS = ("now", "newsletter")
+
+DEFAULTS = {
+    "enabled": False,
+    "timezone": "Europe/Amsterdam",
+    "fixed_topic_names": {"now": "Now", "newsletter": "Newsletter"},
+    "labels": {
+        "useful": "Useful",
+        "noise": "Noise",
+        "mute": "Mute 7 days",
+        "investigate": "Investigate",
+        "origin": "origin",
+        "origins": "independent origins",
+        "newsletter": "Newsletter",
+        "radar": "Radar",
+        "sources_broken": "Not working",
+        "sources_quiet": "Unusually quiet",
+        "rules_version": "Short version made by rules (no editor available).",
+        "no_news": "No stories since the previous newsletter.",
+        "recorded": "Recorded",
+        "added": "Added",
+        "add": "Add",
+        "cancel": "Cancel",
+        "cancelled": "Cancelled",
+        "on": "on",
+        "off": "off",
+        "sources": "Sources (tap to switch; switching off only stops reading)",
+        "unknown_source": "Forward a channel post, or send a t.me link or an RSS/Atom link.",
+        "not_joined": "I can only read channels this account has already joined.",
+        "bad_link": "That link could not be read as a feed.",
+    },
+    # Story topics, in display order. A story goes to the topic its message groups
+    # map to, else to the one whose keywords it mentions, else to the first one.
+    # "min_origins" independent origins (or an official source) earn a message.
+    "topics": {
+        "world": {"name": "World", "min_origins": 2, "daily_cap": 15,
+                  "keywords": ["election", "government", "minister", "military", "court"]},
+        "tech": {"name": "Tech", "min_origins": 2, "daily_cap": 10,
+                 "keywords": ["software", "chip", "model", "security", "release"]},
+        "radar": {"name": "Radar", "min_origins": 2, "daily_cap": 5, "keywords": []},
+    },
+    # Message group to topic; a group named like a topic maps to it by itself.
+    "group_topics": {},
+    "newsletter": {
+        "workday": "07:15",
+        "free_day": "09:00",
+        "extra_free_days": [],
+        "points": 5,
+        "candidates": 60,
+        "editor_lead_minutes": 45,
+    },
+    "now": {
+        "daily_cap": 3,
+        "quiet_from": "22:30",
+        "quiet_to": "07:00",
+        "work_from": "09:00",
+        "work_to": "17:30",
+        "cluster_minutes": 15,
+        "cluster_channels": 3,
+        "cluster_origins": 2,
+        "impact_words": [
+            "war", "attack", "strike", "missile", "invasion", "nuclear", "ceasefire",
+            "rate", "rates", "hack", "exploit", "halt", "halted", "sanctions", "default",
+            "bankruptcy", "outage", "emergency", "explosion", "earthquake",
+        ],
+        "crisis_words": [
+            "invasion", "declares war", "nuclear strike", "missile strike",
+            "systemic", "state of emergency",
+        ],
+        "platforms": [],
+        "outage_services": [],
+        "outage_minutes": 60,
+        # Price shock: 15-minute candles from an API with a "candleSnapshot" request.
+        "price_url": None,
+        "price_symbols": {},
+        "price_sigma": 5.0,
+        "price_min_pct": 2.0,
+    },
+}
+
+
+def _merge(base: dict, override: dict) -> dict:
+    for key, value in (override or {}).items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            _merge(base[key], value)
+        elif value is not None:
+            base[key] = value
+    return base
+
+
+def settings(config: dict | None) -> dict:
+    raw = (config or {}).get("hub") or {}
+    result = _merge(deepcopy(DEFAULTS), raw)
+    # A configured topic list replaces the example one instead of adding to it.
+    if raw.get("topics"):
+        result["topics"] = {
+            key: {"name": key.title(), "min_origins": 2, "daily_cap": 15, "keywords": [],
+                  **(value or {})}
+            for key, value in raw["topics"].items()
+        }
+    return result
+
+
+def utcnow() -> datetime:
+    """Naive UTC, the form every TIMESTAMP column in the database uses."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def to_local(value: datetime, hub: dict) -> datetime:
+    return value.replace(tzinfo=timezone.utc).astimezone(ZoneInfo(hub["timezone"]))
+
+
+def to_utc(value: datetime) -> datetime:
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def day_start(now: datetime, hub: dict) -> datetime:
+    """Local midnight of ``now``, in naive UTC."""
+    return to_utc(to_local(now, hub).replace(hour=0, minute=0, second=0, microsecond=0))
+
+
+def _easter(year: int) -> date:
+    a, b, c = year % 19, year // 100, year % 100
+    d, e = divmod(b, 4)
+    g = (8 * b + 13) // 25
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    el = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 19 * el) // 433
+    month = (h + el - 7 * m + 90) // 25
+    return date(year, month, (h + el - 7 * m + 33 * month + 19) % 32)
+
+
+def is_free_day(day: date, extra: list | None = None) -> bool:
+    """Weekend, Dutch public holiday or a configured extra day."""
+    if day.weekday() >= 5 or day.isoformat() in {str(item) for item in extra or []}:
+        return True
+    easter = _easter(day.year)
+    kings = date(day.year, 4, 27)
+    if kings.weekday() == 6:
+        kings = date(day.year, 4, 26)
+    return day in {
+        date(day.year, 1, 1), easter + timedelta(1), kings, date(day.year, 5, 5),
+        easter + timedelta(39), easter + timedelta(50),
+        date(day.year, 12, 25), date(day.year, 12, 26),
+    }
+
+
+def clock(text: str) -> tuple[int, int]:
+    hour, minute = str(text).split(":")
+    return int(hour), int(minute)

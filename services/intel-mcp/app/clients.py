@@ -131,3 +131,7 @@ def ip_briefing(group: str) -> dict:
     return _get(
         f"{config.INTEL_PIPELINE_URL}/briefing/{group}", _pipeline_headers()
     )
+
+
+def ip_hub(path: str, **params) -> dict:
+    return _get(f"{config.INTEL_PIPELINE_URL}/hub/{path}", _pipeline_headers(), **params)

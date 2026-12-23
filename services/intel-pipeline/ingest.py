@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -149,6 +150,22 @@ def already_seen(source_id: str, message_id: int, conn=None) -> bool:
             db.close()
 
 
+def published_at(value: str | None) -> datetime | None:
+    """The message's own time as naive UTC, never later than now."""
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return min(parsed, datetime.now(timezone.utc).replace(tzinfo=None))
+
+
+def spam_only(filter_config: dict) -> dict:
+    """Everything is stored except spam; other filters apply at selection time."""
+    return {"keywords_banned": (filter_config or {}).get("keywords_banned") or []}
+
+
 # ─── Main Ingest Loop ───────────────────────────────────────────────────
 
 def ingest_channel(channel_id: str, channel_name: str, group_name: str,
@@ -166,25 +183,27 @@ def ingest_channel(channel_id: str, channel_name: str, group_name: str,
         for msg in messages:
             msg_id = msg.get("id", 0)
             raw_text = msg.get("text", "") or ""
-            if not raw_text or len(raw_text) < 20:
+            if not raw_text.strip():
                 continue
             if already_seen(channel_id, msg_id, conn=conn):
                 continue
-            if not should_process_message(raw_text, str(channel_id), filter_config or {}):
+            if not should_process_message(raw_text, str(channel_id), spam_only(filter_config)):
                 continue
             try:
                 conn.execute(
                     """
-                    INSERT INTO messages (source_id, source_name, group_name, type, raw_text, message_hash)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO messages (source_id, source_name, group_name, type, raw_text,
+                                          message_hash, published_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         str(channel_id),
                         channel_name,
                         group_name,
                         channel_type,
-                        raw_text[:2000],
+                        raw_text[:4096],
                         str(msg_id),
+                        published_at(msg.get("date")),
                     ),
                 )
                 stored += 1
@@ -205,10 +224,13 @@ def run_ingest() -> int:
 
     conn = get_db()
     try:
+        # Channels switched off through the bot are not read; they stay joined.
         channels = conn.execute(
             """
             SELECT channel_id, name, group_name, channel_type, filter_json
             FROM channels
+            WHERE CAST(channel_id AS VARCHAR) NOT IN (
+                SELECT source_id FROM source_state WHERE NOT enabled)
             """
         ).fetchall()
     finally:

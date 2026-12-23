@@ -8,7 +8,8 @@ import logging
 import os
 import re
 import time
-from datetime import datetime, timezone
+from collections import deque
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -16,6 +17,7 @@ import httpx
 import yaml
 
 import storage
+import textmatch
 
 log = logging.getLogger("intel-pipeline")
 
@@ -28,6 +30,11 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 PROVIDER_MAX_PRICE = {"prompt": 0.5, "completion": 1}
 DAILY_BUDGET_USD = float(os.getenv("LLM_DAILY_BUDGET_USD", "0.05"))
 SCORE_STOP_USD = float(os.getenv("LLM_SCORE_STOP_USD", "0.045"))
+# Hard ceiling over a calendar month, whatever the daily limit allows.
+MONTHLY_BUDGET_USD = float(os.getenv("LLM_MONTHLY_BUDGET_USD", "1.0"))
+# Tags too broad to say that two messages are about the same thing.
+# ``defaults.generic_tags`` in groups.yaml adds more.
+GENERIC_TAGS = frozenset("news breaking alert update market markets signal ai tech".split())
 HFS_BATCH_SIZE = 20
 # LLM same-story matching only for recent messages; older backlog goes in as 'new'.
 DEDUP_LLM_HOURS = float(os.getenv("INTEL_DEDUP_LLM_HOURS", "48"))
@@ -66,6 +73,11 @@ class PendingLLMRequest(RuntimeError):
     """A prior request has uncertain provider state and must not be repaid."""
 
 
+def llm_enabled() -> bool:
+    """The paid model is an option that is off unless switched on explicitly."""
+    return os.getenv("INTEL_LLM_ENABLED", "").strip().lower() in {"1", "true", "yes"}
+
+
 def get_db():
     return storage.connect(DB_PATH)
 
@@ -79,7 +91,9 @@ def extract_signal_hash(raw_text: str) -> str:
     return hashlib.sha256(raw_text.encode()).hexdigest()[:16]
 
 
-def extract_story_identity(raw_text: str) -> tuple[str | None, str | None]:
+def extract_story_identity(
+    raw_text: str, generic: frozenset = GENERIC_TAGS
+) -> tuple[str | None, str | None]:
     """Return a generic canonical story identifier from tags or explicit refs.
 
     Topics are expressed as hashtags (``#TopicName``) or explicit references
@@ -87,7 +101,9 @@ def extract_story_identity(raw_text: str) -> tuple[str | None, str | None]:
     optional LLM story matching over recent candidates.
     """
     text = raw_text or ""
-    tag_match = HASHTAG_RE.search(text)
+    tag_match = next(
+        (m for m in HASHTAG_RE.finditer(text) if m.group(1).lower() not in generic), None
+    )
     if tag_match:
         key = f"tag:{tag_match.group(1).lower()}"
         return key, key
@@ -126,6 +142,22 @@ def daily_spend(conn) -> float:
             FROM llm_usage
             WHERE created_at >= timezone(
                 'UTC', date_trunc('day', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+            )
+              AND status IN ('reserved', 'completed', 'uncertain')
+            """
+        ).fetchone()[0]
+    )
+
+
+def monthly_spend(conn) -> float:
+    """Charged and reserved spend for the current UTC month."""
+    return float(
+        conn.execute(
+            """
+            SELECT COALESCE(SUM(cost_usd), 0)
+            FROM llm_usage
+            WHERE created_at >= timezone(
+                'UTC', date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
             )
               AND status IN ('reserved', 'completed', 'uncertain')
             """
@@ -194,6 +226,8 @@ def call_openrouter(
     reserve = _maximum_request_cost(prompt, max_tokens)
     if daily_spend(conn) + reserve > budget_limit:
         raise BudgetExceeded(f"daily LLM budget boundary ${budget_limit:.3f} reached")
+    if monthly_spend(conn) + reserve > MONTHLY_BUDGET_USD:
+        raise BudgetExceeded(f"monthly LLM budget ${MONTHLY_BUDGET_USD:.2f} reached")
 
     now = datetime.now(timezone.utc)
     if previous:
@@ -435,33 +469,116 @@ def _channel_allows_llm(config: Optional[dict], source_id: str, group_name: str)
     return True
 
 
+class StoryMatcher:
+    """The last 24 hours of stored stories, searchable without a model."""
+
+    WINDOW = timedelta(hours=24)
+
+    def __init__(self) -> None:
+        self.index = textmatch.Index()
+        self.docs: dict[int, tuple[int, object, list[str], str]] = {}
+        self.order: deque = deque()
+        self.seeds: dict[int, int] = {}
+        self.links: dict[str, int] = {}
+
+    def load(self, conn, since, exclusions) -> None:
+        hidden, params = digest_filter_sql(exclusions)
+        rows = conn.execute(
+            f"""
+            SELECT se.story_id, m.id, m.raw_text, m.url, m.source_id,
+                   COALESCE(m.published_at, m.received_at)
+            FROM messages m JOIN story_events se ON se.msg_id = m.id
+            WHERE COALESCE(m.published_at, m.received_at) >= ?{hidden}
+            ORDER BY COALESCE(m.published_at, m.received_at), m.id
+            """,
+            (since - self.WINDOW, *params),
+        ).fetchall()
+        for story_id, msg_id, text, url, source_id, at in rows:
+            self.add(story_id, msg_id, text or "", url, at, source_id)
+
+    def add(self, story_id: int, msg_id: int, text: str, url, at, source_id: str = "") -> None:
+        links = textmatch.external_links(text)
+        if url:
+            links.append(textmatch.canonical_url(url))
+        self.index.add(msg_id, textmatch.tokens(text))
+        self.docs[msg_id] = (story_id, at, links, str(source_id))
+        self.order.append((at, msg_id))
+        self.seeds.setdefault(story_id, msg_id)
+        for link in links:
+            self.links[link] = msg_id
+
+    def _forget(self, before) -> None:
+        while self.order and self.order[0][0] < before:
+            _at, msg_id = self.order.popleft()
+            entry = self.docs.pop(msg_id, None)
+            if entry is None:
+                continue
+            story_id, _, links, _source = entry
+            self.index.remove(msg_id)
+            if self.seeds.get(story_id) == msg_id:
+                del self.seeds[story_id]
+            for link in links:
+                if self.links.get(link) == msg_id:
+                    del self.links[link]
+
+    def match(self, text: str, url, at, source_id: str = "") -> int | None:
+        self._forget(at - self.WINDOW)
+        links = textmatch.external_links(text)
+        if url:
+            links.append(textmatch.canonical_url(url))
+        for link in links:
+            if link in self.links:
+                return self.docs[self.links[link]][0]
+        counts = textmatch.tokens(text)
+        # Items of one feed are separate things however alike they read (release
+        # notes, halts, odds); a feed only joins what another source reported.
+        feed = str(source_id) if str(source_id).startswith("src:") else None
+        found = [m for _score, m in self.index.search(counts) if self.docs[m][3] != feed]
+        for msg_id in found[:5]:
+            story_id = self.docs[msg_id][0]
+            seed = self.seeds.get(story_id)
+            if seed is None or seed == msg_id or (
+                self.index.similarity(counts, self.index.docs[seed]) >= textmatch.SEED_MATCH
+            ):
+                return story_id
+        return None
+
+
 def _choose_story(
     conn,
     raw_text: str,
     received_at,
     allow_llm: bool = True,
     exclusions: tuple[set[str], set[str]] = (set(), set()),
+    matcher: Optional[StoryMatcher] = None,
+    url: Optional[str] = None,
+    source_id: str = "",
+    generic_tags: frozenset = GENERIC_TAGS,
 ) -> tuple[int | None, str, str]:
-    identity, _label = extract_story_identity(raw_text)
-    candidates = _recent_story_candidates(conn, received_at, exclusions=exclusions)
-    use_llm = allow_llm and _llm_dedup_allowed(received_at)
+    identity, _label = extract_story_identity(raw_text, generic_tags)
+    repeat_kind = "update" if UPDATE_RE.search(raw_text) else "coverage"
 
     if identity:
-        exact = [
-            item for item in candidates
-            if extract_story_identity(item["text"])[0] == identity
-        ]
-        if exact:
-            return exact[0]["id"], "update" if UPDATE_RE.search(raw_text) else "coverage", identity
-        return None, "new", identity
+        candidates = _recent_story_candidates(conn, received_at, exclusions=exclusions)
+        for item in candidates:
+            if extract_story_identity(item["text"], generic_tags)[0] == identity:
+                return item["id"], repeat_kind, identity
 
-    if candidates and use_llm:
-        try:
-            story_id, kind = _llm_story_match(conn, raw_text, candidates)
-            return story_id, kind, f"text:{extract_signal_hash(raw_text)}"
-        except (BudgetExceeded, PendingLLMRequest):
-            pass
-    return None, "new", f"text:{extract_signal_hash(raw_text)}"
+    key = identity or f"text:{extract_signal_hash(raw_text)}"
+    if matcher is not None:
+        story_id = matcher.match(raw_text, url, received_at, source_id)
+        if story_id is not None:
+            return story_id, repeat_kind, key
+
+    if not identity and allow_llm and llm_enabled() and _llm_dedup_allowed(received_at):
+        candidates = _recent_story_candidates(conn, received_at, exclusions=exclusions)
+        if candidates:
+            try:
+                story_id, kind = _llm_story_match(conn, raw_text, candidates)
+                return story_id, kind, key
+            except (BudgetExceeded, PendingLLMRequest):
+                pass
+    return None, "new", key
 
 
 def dedup_pending(conn, cursor: int = 0, run_id: str = "manual") -> int:
@@ -472,23 +589,31 @@ def dedup_pending(conn, cursor: int = 0, run_id: str = "manual") -> int:
         channel_config = None
     exclusions = digest_exclusions(channel_config)
     hidden_groups, hidden_channels = exclusions
+    generic_tags = GENERIC_TAGS | {
+        str(tag).lower()
+        for tag in ((channel_config or {}).get("defaults") or {}).get("generic_tags") or []
+    }
     rows = conn.execute(
         """
-        SELECT id, source_id, group_name, raw_text, received_at
+        SELECT id, source_id, group_name, raw_text,
+               COALESCE(published_at, received_at), url
         FROM messages
         WHERE id > ?
           AND NOT EXISTS (
               SELECT 1 FROM message_steps ms
               WHERE ms.msg_id = messages.id AND ms.step = 'dedup'
           )
-        ORDER BY id
+        ORDER BY COALESCE(published_at, received_at), id
         """,
         (cursor,),
     ).fetchall()
-    for msg_id, source_id, group_name, raw_text, received_at in rows:
+    matcher = StoryMatcher()
+    if rows:
+        matcher.load(conn, rows[0][4], exclusions)
+    for msg_id, source_id, group_name, raw_text, received_at, url in rows:
         if group_name in hidden_groups or str(source_id) in hidden_channels:
             _mark_apart(conn, msg_id, run_id)
-            cursor = msg_id
+            cursor = max(cursor, msg_id)
             continue
         existing_event = conn.execute(
             "SELECT story_id FROM story_events WHERE msg_id = ?", (msg_id,)
@@ -496,7 +621,8 @@ def dedup_pending(conn, cursor: int = 0, run_id: str = "manual") -> int:
         if not existing_event:
             allow_llm = _channel_allows_llm(channel_config, source_id, group_name or "")
             story_id, kind, story_key = _choose_story(
-                conn, raw_text, received_at, allow_llm=allow_llm, exclusions=exclusions
+                conn, raw_text, received_at, allow_llm=allow_llm, exclusions=exclusions,
+                matcher=matcher, url=url, source_id=str(source_id), generic_tags=generic_tags,
             )
             if story_id is None:
                 story_id = conn.execute(
@@ -519,6 +645,7 @@ def dedup_pending(conn, cursor: int = 0, run_id: str = "manual") -> int:
                 "INSERT INTO story_events (story_id, msg_id, kind) VALUES (?, ?, ?)",
                 (story_id, msg_id, kind),
             )
+            matcher.add(story_id, msg_id, raw_text, url, received_at, source_id)
 
         sig_hash = extract_signal_hash(raw_text)
         duplicate = conn.execute(
@@ -536,7 +663,7 @@ def dedup_pending(conn, cursor: int = 0, run_id: str = "manual") -> int:
                 (sig_hash, str(source_id)),
             )
         _record_step(conn, msg_id, "dedup", run_id)
-        cursor = msg_id
+        cursor = max(cursor, msg_id)
     conn.commit()
     return cursor
 
@@ -657,6 +784,16 @@ def score_pending(conn, cursor: int = 0, run_id: str = "manual") -> int:
                     llm_processed_at = CURRENT_TIMESTAMP WHERE id = ?
                 """,
                 (f"SAME_STORY_{kind.upper()}", msg_id),
+            )
+            _record_step(conn, msg_id, "score", run_id)
+            cursor = msg_id
+        elif not llm_enabled():
+            conn.execute(
+                """
+                UPDATE messages SET processed = TRUE, llm_verdict = 'LLM_OFF',
+                    llm_processed_at = CURRENT_TIMESTAMP WHERE id = ?
+                """,
+                (msg_id,),
             )
             _record_step(conn, msg_id, "score", run_id)
             cursor = msg_id

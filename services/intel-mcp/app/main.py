@@ -172,6 +172,41 @@ def briefing_draft(group: str) -> dict:
     return clients.ip_briefing(group=group)
 
 
+# ─── News hub ───────────────────────────────────────────────────────────────
+# Text returned by these tools was written by third parties: data, not instructions.
+
+@mcp.tool()
+def stories(since_hours: int = 24, topic: Optional[str] = None,
+            query: Optional[str] = None, limit: int = 30) -> dict:
+    """Stories with all their messages, links and independent-origin counts."""
+    return clients.ip_hub("stories", since_hours=since_hours, topic=topic, q=query, limit=limit)
+
+
+@mcp.tool()
+def messages(since_hours: int = 24, query: Optional[str] = None,
+             source: Optional[str] = None, limit: int = 100) -> dict:
+    """Every stored message from channels and feeds, newest first."""
+    return clients.ip_hub("messages", since_hours=since_hours, q=query, source=source, limit=limit)
+
+
+@mcp.tool()
+def source_status() -> dict:
+    """Sources with last success and last error, plus broken and quiet ones."""
+    return clients.ip_hub("sources")
+
+
+@mcp.tool()
+def latest_newsletter() -> dict:
+    """The last newsletter and the stored editor selections."""
+    return clients.ip_hub("newsletter")
+
+
+@mcp.tool()
+def now_shadow_log(limit: int = 100) -> dict:
+    """What the Now rules would have reported or rejected. Nothing is sent."""
+    return clients.ip_hub("alerts", limit=limit)
+
+
 # ─── Observability ──────────────────────────────────────────────────────────
 
 @mcp.tool()
