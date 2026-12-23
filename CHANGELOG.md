@@ -26,7 +26,8 @@ versioning.
 - Routine "bug fixes" releases, look-back press releases and markets about post
   counts are low priority; channel footers are stripped from headlines.
 - Wider "Now" word list, and a lower channel bar for grave headlines.
-- New dependency: pypdf, to read transaction reports.
+- New dependency: pypdf, to read transaction reports. Each file is read in a
+  separate process, at most 5 MB, 100 pages and 30 seconds.
 
 ### Behaviour changes
 

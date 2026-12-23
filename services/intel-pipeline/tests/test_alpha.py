@@ -1,13 +1,17 @@
 """Early signals: parsing, what is worth offering, wording and the measurement."""
+import io
 import json
 from datetime import datetime, timedelta
 
 import duckdb
+import pypdf
 import pytest
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 import alpha
 import alpha_sources
 import newsletter
+import pdftext
 from schema import migrate
 
 NOW = datetime(2026, 3, 4, 12, 0)  # a Wednesday; 13:00 in Amsterdam
@@ -262,3 +266,37 @@ def test_old_signals_are_only_stored_unless_they_just_became_public(path):
     assert conn.execute("SELECT count(*) FROM alert_log").fetchone()[0] == 0
     brief = " ".join(alpha.brief(conn, CONFIG, NOW - timedelta(days=1), NOW))
     assert "stale" not in brief
+
+
+def _pdf(pages: int, text: str = "") -> bytes:
+    writer = pypdf.PdfWriter()
+    for _ in range(pages):
+        page = writer.add_blank_page(width=300, height=300)
+        if text:
+            font = writer._add_object(DictionaryObject({
+                NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica")}))
+            page[NameObject("/Resources")] = DictionaryObject(
+                {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+            stream = DecodedStreamObject()
+            stream.set_data(f"BT /F1 12 Tf 10 100 Td ({text}) Tj ET".encode())
+            page[NameObject("/Contents")] = writer._add_object(stream)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def test_a_report_is_read_within_size_page_and_time_limits(monkeypatch):
+    assert "P 01/02/2026" in pdftext.read(_pdf(1, "P 01/02/2026 01/05/2026 $1,001"))
+    with pytest.raises(ValueError, match="pages"):
+        pdftext.read(_pdf(pdftext.MAX_PAGES + 1))
+    with pytest.raises(ValueError):
+        pdftext.read(b"not a pdf")
+    monkeypatch.setattr(pdftext, "MAX_BYTES", 10)
+    with pytest.raises(ValueError, match="larger"):
+        pdftext.read(_pdf(1))
+    assert alpha_sources._read_pdf(_pdf(1)) == ""
+    monkeypatch.setattr(pdftext, "MAX_BYTES", 5_000_000)
+    monkeypatch.setattr(pdftext, "MAX_SECONDS", 0.001)
+    with pytest.raises(ValueError, match="seconds"):
+        pdftext.read(_pdf(1))
