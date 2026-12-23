@@ -61,7 +61,7 @@ signals: he wants to know how the market feels and how experienced people think.
 "mood": one line on the state of the market as these voices describe it, or empty.
 "insights": at most two, each a line of thought of one person in plain words, with the
 reasoning, not only bullish or bearish; show it when they disagree. Someone saying what
-they do differently, what goes wrong for them or what they see in their own trading is
+they do differently, what goes wrong for them or what they see in their own positions is
 such a line of thought. "voice_id" is the id of that message. Skip bare calls, contract addresses, targets without reasoning,
 profit screenshots, adverts and referral links. State nobody's experience or results.
 When nobody says anything worth reading, leave insights empty.
