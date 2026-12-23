@@ -27,6 +27,10 @@ Polymarket ────────┘
 - **Checks.** A point must name a candidate that was handed out; its numbers must
   stand in that source and its link comes from the database. `candidates_per_source`
   and `points_per_source` keep one channel from filling the bulletin.
+- **Second reading.** Each point, view, mood line and the summary is read again
+  on the host, by itself and with only its source (the whole messages, not a
+  linked article that was never fetched). Anything not clearly supported is
+  dropped. The verdicts are saved as `<day>-<edition>-check.json`.
 - **Fresh and followed.** A story older than 36 hours is not news, even when a
   newly joined channel delivers it today. Nothing is taken or linked from a
   source that is no longer configured. A channel's `username` turns its message

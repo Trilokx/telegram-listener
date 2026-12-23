@@ -26,6 +26,7 @@ log = logging.getLogger("intel-pipeline.newsletter")
 VARIANT = "personal"
 EDITIONS = ("ochtend", "middag", "avond")
 ATTENTION = "attention:previous"
+FULL_CHARS = 20_000
 IMPORTANCE = ("hoog", "normaal")
 MAX_WHAT, MAX_WHY, MAX_SUMMARY, MAX_LINE = 160, 220, 240, 300
 # The previous version also recorded bulletins it never delivered; those do not
@@ -139,6 +140,8 @@ def candidates(conn, config: dict, now: datetime) -> dict[int, dict]:
         found[story["id"]] = {
             "id": story["id"], "domain": domain, "text": text, "links": sorted(links, key=brief.is_pointer)[:4],
             "name": story["sources"][0], "sources": story["sources"][:5],
+            # Everything that was said, for the second check.
+            "full": "\n---\n".join(m["text"] for m in story["messages"])[:FULL_CHARS],
             # A link to a message is named after the channel that posted it.
             "names": names,
             "origins": story["origins"], "official": story["official"],
@@ -148,6 +151,7 @@ def candidates(conn, config: dict, now: datetime) -> dict[int, dict]:
             "id": item["id"], "domain": None, "work": item["work"], "links": item["links"],
             "text": item["text"][: hub["newsletter"]["letter_chars"]],
             "name": item["source"], "sources": [item["source"]],
+            "full": item["text"][:FULL_CHARS],
         }
     for item in brief.signals(conn, config, since, now) + brief.markets(conn, config, now):
         found[item["id"]] = item
@@ -185,7 +189,7 @@ def editor_job(conn, config: dict, edition: str | None = None,
         "already_reported": _already_reported(conn, now),
         "candidates": [
             {key_: item[key_] for key_ in
-             ("id", "domain", "text", "links", "sources", "origins", "official", "work")
+             ("id", "domain", "text", "links", "sources", "origins", "official", "work", "full")
              if item.get(key_) not in (None, False)}
             for item in pool.values()
         ],

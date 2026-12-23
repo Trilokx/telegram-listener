@@ -698,7 +698,7 @@ def fake_pipeline(monkeypatch, tmp_path, editor, *, points, job=True):
             return {"feeds": []}
         if path == "/newsletter/editor-job":
             return {"job": {"day": "2026-03-04-avond", "points": 8, "alpha_points": 3, "work_points": 1,
-                            "work_focus": "", "domains": {"world": "World"}, "candidates": [],
+                            "work_focus": "", "domains": {"world": "World"}, "candidates": [{"id": 1, "full": "A"}],
                             "voices": []} if job else None}
         if path == "/newsletter/editor-result":
             state["points"] = body["picks"]["points"]
@@ -707,7 +707,9 @@ def fake_pipeline(monkeypatch, tmp_path, editor, *, points, job=True):
         state.update(sent=True, sends=state["sends"] + 1)
         return {**api(_base, _token, "/newsletter/current"), "status": "sent"}
 
-    def run_claude(*_args):
+    def run_claude(argv, *_args):
+        if editor.CHECK in argv:
+            return {"verdict": "supported", "fragment": "A"}
         state["prompts"] += 1
         if points is None:
             raise RuntimeError("expired")
@@ -721,7 +723,7 @@ def fake_pipeline(monkeypatch, tmp_path, editor, *, points, job=True):
 
 def test_daily_command_sends_once_and_keeps_a_copy(monkeypatch, tmp_path):
     editor = script("editor_host")
-    state, argv = fake_pipeline(monkeypatch, tmp_path, editor, points=[{"what": "A"}])
+    state, argv = fake_pipeline(monkeypatch, tmp_path, editor, points=[{"story_id": 1, "what": "A"}])
     assert editor.main(argv) == 0 and editor.main(argv) == 0
     assert (state["sends"], state["prompts"]) == (1, 1)
     assert (tmp_path / "letters" / "2026-03-04-avond.html").read_text() == "bulletin\n"
@@ -733,7 +735,7 @@ def test_daily_command_sends_nothing_when_the_editor_fails(monkeypatch, tmp_path
     editor = script("editor_host")
     state, argv = fake_pipeline(monkeypatch, tmp_path, editor, points=points, job=job)
     assert editor.main(argv) == code
-    assert state["sends"] == 0 and not (tmp_path / "letters").exists()
+    assert state["sends"] == 0 and not list((tmp_path / "letters").glob("*.html"))
 
 
 def test_daily_command_reports_an_unreachable_pipeline(monkeypatch, tmp_path):
@@ -787,3 +789,28 @@ def test_old_messages_of_a_new_channel_are_not_news(path):
     processor.dedup_pending(conn)
     conn.execute("UPDATE stories SET last_seen = ?", (NOW,))
     assert newsletter.candidates(conn, CONFIG, NOW) == {}
+
+
+def test_a_reversed_comparison_does_not_survive_the_second_reading(monkeypatch):
+    editor = script("editor_host")
+    source = "They trade more than all altcoins outside of Ether together."
+    wrong = "They now trade more than ether and all other altcoins together."
+    seen = []
+
+    def run_claude(argv, prompt, _timeout):
+        seen.append(prompt)
+        if "trade more than ether and all" in prompt:
+            return {"verdict": "unsupported", "fragment": "outside of Ether"}
+        return {"verdict": "supported", "fragment": "x"}
+
+    monkeypatch.setattr(editor, "run_claude", run_claude)
+    args = type("A", (), {"claude": "claude", "model": "m", "timeout": 1})()
+    job = {"candidates": [{"id": 7, "text": "short", "full": source}], "voices": []}
+    picks, verdicts = editor.check(args, job, {"points": [
+        {"story_id": 7, "what": wrong}, {"story_id": 8, "what": "no source at all"}],
+        "summary": "Fine", "mood": "", "insights": []})
+    assert picks["points"] == [] and picks["summary"] == ""
+    assert [v["verdict"] for v in verdicts[:2]] == ["unsupported", "unclear"]
+    # Blind: the reader of the second check gets the sentence and the source only.
+    assert seen[0] == f"SENTENCE:\n{wrong}\n\nSOURCE:\n{source}"
+    assert "full" not in editor.build_prompt(job, None)
