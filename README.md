@@ -286,10 +286,9 @@ for host-run pipeline defaults.
 
 ## News hub
 
-Optionally, the pipeline turns everything it reads into one reading place: a
-private Telegram group with a topic per subject, one message per story and a
-short daily newsletter. It runs without a paid model. See
-[docs/NEWS-HUB.md](docs/NEWS-HUB.md).
+Optionally, the pipeline stores everything it reads silently and sends one short
+newsletter a day, plus only urgent news, to your private chat with a bot. It
+runs without a paid model. See [docs/NEWS-HUB.md](docs/NEWS-HUB.md).
 
 ## Usage
 

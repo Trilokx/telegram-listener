@@ -5,68 +5,83 @@ from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-# Topics that exist besides the configured story topics: "now" stays in shadow and
-# "newsletter" holds the daily selection.
-FIXED_TOPICS = ("now", "newsletter", "alpha")
-
 DEFAULTS = {
     "enabled": False,
     "timezone": "Europe/Amsterdam",
-    "fixed_topic_names": {"now": "Now", "newsletter": "Newsletter", "alpha": "Alpha"},
     "labels": {
-        "useful": "Useful",
-        "noise": "Noise",
-        "mute": "Mute 7 days",
+        "now": "Now",
         "investigate": "Investigate",
-        "origin": "origin",
-        "origins": "independent origins",
-        "newsletter": "Newsletter",
-        "radar": "Radar",
-        "sources_broken": "Not working",
-        "sources_quiet": "Unusually quiet",
-        "rules_version": "Short version made by rules (no editor available).",
-        "no_news": "No stories since the previous newsletter.",
-        "recorded": "Recorded",
-        "added": "Added",
-        "add": "Add",
-        "cancel": "Cancel",
-        "cancelled": "Cancelled",
-        "on": "on",
-        "off": "off",
-        "sources": "Sources (tap to switch; switching off only stops reading)",
-        "unknown_source": "Forward a channel post, or send a t.me link or an RSS/Atom link.",
-        "not_joined": "I can only read channels this account has already joined.",
-        "bad_link": "That link could not be read as a feed.",
-        "alpha": "Alpha",
-        "today": "Today",
-        "forecast": "forecast",
-        "previous": "previous",
-        "happened": "happened",
-        "seen": "seen",
-        "weekly": "Signals so far, per kind",
-        "too_few": "too few to conclude",
-        "better": "better than the benchmark",
-        "worse": "not better than the benchmark",
+        "alpha": "Signals and markets",
+        "agenda": "Agenda",
+        "summary": "In short",
+        "message": "message",
+        "footer": "No advice.",
+        "earnings": "Results", "pre-market": "before the open", "post-market": "after the close",
+        "based_on": "based on", "messages": "messages",
+        "previous_bulletin": "previous bulletin", "new_here": "new",
+        "attention": "Attention in our channels",
+        "channels": "channels",
+        "volume": "24-hour volume by theme",
+        
+        "columns": ["Name", "Price", "24 hours"],
+        "editions": {"ochtend": "Morning brief", "middag": "Midday brief", "avond": "Evening brief"},
+        "days": ["Today", "Tomorrow"],
+        "weekdays": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+        "months": ["January", "February", "March", "April", "May", "June", "July", "August",
+                   "September", "October", "November", "December"],
     },
-    # Story topics, in display order. A story goes to the topic its message groups
-    # map to, else to the one whose keywords it mentions, else to the first one.
-    # "min_origins" independent origins (or an official source) earn a message.
+    # Layout and market data of the bulletin. No addresses are built in: a part
+    # without its address is left out.
+    "brief": {
+        "domains": {
+            "world": {"title": "World", "groups": ["world"]},
+            "markets": {"title": "Markets", "groups": ["macro", "markets"]},
+            "tech": {"title": "AI and tech", "groups": ["ai", "tech"]},
+        },
+        # The block with views from ``opinion`` groups follows this domain.
+        "voices_after": "markets",
+        "voices_title": "Voices",
+        "voice_hours": 72,
+        # A view or mood that assumes someone's gender is not printed.
+        "pronouns": [r"\bhe\b", r"\bshe\b", r"\bhis\b", r"\bher\b", r"\bhim\b"],
+        "decimal_comma": False,
+        "prices_url": None,
+        "prices_page": None,
+        "prices_name": "prices",
+        "mover_volume": 50_000_000,
+        "themes_url": None,
+        "themes_page": None,
+        "themes_name": "themes",
+        # Plain names for the themes of that source.
+        "theme_names": {},
+        "market_move": 0.05,
+        "market_volume": 50_000,
+        "market_candidates": 6,
+        "skip_markets": [r"temperature", r"weather", r"box office", r"movie", r"tweets?\b",
+                         r"posts? from", r"price of", r"above \$", r"below \$", r"up or down",
+                         r"reach \$", r"hit \$", r"dip to", r"\bvs\.? "],
+    },
+    # What is coming: closures are entered by hand from the publisher's calendar.
+    "agenda": {"closures": [], "words": {}, "pages": {}, "only": {},
+               # Company results for the listed symbols, when a key is set.
+               "earnings": {"url": None, "symbols": [], "name": "earnings calendar", "page": None}},
+    # Story topics. A story gets the topic its message groups map to, else the one
+    # whose keywords it mentions, else the first one; the editor and agents see it.
     "topics": {
-        "world": {"name": "World", "min_origins": 2, "daily_cap": 15,
-                  "keywords": ["election", "government", "minister", "military", "court"]},
-        "tech": {"name": "Tech", "min_origins": 2, "daily_cap": 10,
-                 "keywords": ["software", "chip", "model", "security", "release"]},
-        "radar": {"name": "Radar", "min_origins": 2, "daily_cap": 5, "keywords": []},
+        "world": {"name": "World", "keywords": ["election", "government", "minister", "military", "court"]},
+        "tech": {"name": "Tech", "keywords": ["software", "chip", "model", "security", "release"]},
+        "radar": {"name": "Radar", "keywords": []},
     },
     # Message group to topic; a group named like a topic maps to it by itself.
     "group_topics": {},
     "newsletter": {
-        "workday": "07:15",
-        "free_day": "09:00",
         "extra_free_days": [],
-        "points": 5,
-        "candidates": 60,
-        "editor_lead_minutes": 45,
+        "points": 8,
+        "candidates_per_domain": 22,
+        "candidates_per_source": 6,
+        # At most this many news points that name the same source.
+        "points_per_source": 2,
+        "story_chars": 500,
         # Newsletters offered to the editor, and how much of each.
         "letters": 15,
         "letters_per_source": 2,
@@ -78,6 +93,8 @@ DEFAULTS = {
         "work_focus": "",
     },
     "now": {
+        # Off: verdicts are only logged.
+        "send": False,
         "daily_cap": 3,
         "quiet_from": "22:30",
         "quiet_to": "07:00",
@@ -142,13 +159,12 @@ DEFAULTS = {
 # see docs/NEWS-HUB.md. Each template pair is (what happened, why it stands out).
 DEFAULTS["alpha"] = {
     "enabled": False,
-    "daily_cap": 8,
-    "kind_cap": 3,
     "max_age_hours": 24,
     # Signals that were public for longer than this when first seen are only stored.
     "backlog_hours": 48,
     "brief_lines": 3,
-    "weekly_day": 0,
+    # Signals below this strength are not named in the newsletter (hard ones are).
+    "brief_min_score": 2.5,
     "sources": {},
     # Jumps on the prediction markets that the sources block already follows.
     "jumps": {"enabled": False, "min_change": 0.10, "min_volume": 100_000},
@@ -202,7 +218,7 @@ def settings(config: dict | None) -> dict:
     # A configured topic list replaces the example one instead of adding to it.
     if raw.get("topics"):
         result["topics"] = {
-            key: {"name": key.title(), "min_origins": 2, "daily_cap": 15, "keywords": [],
+            key: {"name": key.title(), "keywords": [],
                   **(value or {})}
             for key, value in raw["topics"].items()
         }

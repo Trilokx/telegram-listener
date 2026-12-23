@@ -1,11 +1,12 @@
-"""Jobs of the news hub: group into stories, publish, judge Now, newsletter, bot."""
+"""Jobs of the news hub: collect, group into stories, judge "Now" and send.
+
+Everything is stored silently. Only the daily newsletter and, when switched on,
+"Now" alerts reach the owner.
+"""
 from __future__ import annotations
 
 import logging
-import os
-import threading
-import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import alerts
 import alpha
@@ -14,11 +15,14 @@ import briefing
 import hubconfig
 import newsletter
 import processor
-import publisher
 import sources
 import storage
+import stories
 
 log = logging.getLogger("intel-pipeline.hub")
+
+# An alert that could not be sent is retried this long, then it is old news.
+ALERT_RETRY = timedelta(minutes=30)
 
 
 def config() -> dict:
@@ -32,16 +36,12 @@ def enabled() -> bool:
         return False
 
 
-def _delivery():
-    return bot.delivery_from_env(briefing.get_db)
-
-
 def collect() -> dict:
     return sources.collect(briefing.get_db, config())
 
 
 def signals() -> dict:
-    """Collect signals, measure what has become due and offer the strongest."""
+    """Collect signals, measure what has become due and judge the hard cases."""
     current_config = config()
     report = alpha.collect(briefing.get_db, current_config)
     alpha.measure(briefing.get_db, current_config)
@@ -51,13 +51,11 @@ def signals() -> dict:
             alpha.judge_hard(conn, current_config)
         finally:
             conn.close()
-    delivery = _delivery()
-    posted = alpha.publish(briefing.get_db, current_config, delivery) if delivery else 0
-    return {"sources": report, "posted": posted}
+    return {"sources": report}
 
 
 def process() -> dict:
-    """Group new messages, update the topics and judge the Now rules in shadow."""
+    """Group new messages into stories and apply the "Now" rules."""
     current_config = config()
     now = hubconfig.utcnow()
     moves = alerts.price_moves(current_config, now)
@@ -67,45 +65,54 @@ def process() -> dict:
             processor.dedup_pending(conn, run_id="hub")
             alerts.evaluate(
                 conn, current_config,
-                publisher.stories.load(conn, current_config, now - timedelta(hours=2)),
-                moves, now,
+                stories.load(conn, current_config, now - timedelta(hours=2)), moves, now,
             )
         finally:
             conn.close()
-    delivery = _delivery()
-    if delivery is None:
-        return {"posted": 0, "edited": 0, "delivery": "off"}
-    return publisher.publish(briefing.get_db, current_config, delivery, now)
+    return {"alerts": send_alerts(briefing.get_db, current_config, bot.delivery_from_env(), now)}
 
 
-def send_newsletter() -> str | None:
-    return newsletter.run(briefing.get_db, config(), _delivery())
-
-
-def bot_settings() -> tuple[str, int] | None:
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    owner = os.getenv("TELEGRAM_OWNER_ID", "").strip()
-    if not token or not owner.lstrip("-").isdigit():
-        return None
-    return token, int(owner)
-
-
-def _poll_forever(token: str, owner_id: int) -> None:
-    api = bot.BotApi(token)
-    gateway = bot.Gateway(os.getenv("GATEWAY_URL", "http://localhost:8003"),
-                          os.getenv("GATEWAY_API_TOKEN", ""))
-    while True:
+def send_alerts(conn_factory, config: dict, delivery, now: datetime) -> int:
+    """Send new "Now" verdicts once; off unless ``hub.now.send`` is set."""
+    hub = hubconfig.settings(config)
+    if delivery is None or not hub["now"]["send"]:
+        return 0
+    with storage.LOCK:
+        conn = conn_factory()
         try:
-            bot.poll_once(briefing.get_db, config(), api, owner_id, gateway)
-        except Exception as exc:
-            log.warning("Bot polling paused (%s)", type(exc).__name__)
-            time.sleep(15)
+            rows = conn.execute(
+                """
+                SELECT story_id, rule, headline, delivery, at FROM alert_log
+                WHERE decision = 'would_alert' AND delivery != 'suppressed' AND at > ?
+                ORDER BY at
+                """,
+                (now - ALERT_RETRY,),
+            ).fetchall()
+            todo = []
+            for story_id, rule, headline, how, at in rows:
+                key = f"sent:{story_id}:{rule}:{at.isoformat()}"
+                if conn.execute("SELECT 1 FROM hub_state WHERE key = ?", (key,)).fetchone():
+                    continue
+                found = stories.load(conn, config, now, story_ids=[story_id]) if story_id > 0 else []
+                link = found[0]["links"][0] if found and found[0]["links"] else None
+                todo.append((key, "\n".join(filter(None, [
+                    f"{hub['labels']['now']}: {headline}", link])), how == "silent"))
+        finally:
+            conn.close()
+    sent = 0
+    for key, text, silent in todo:
+        if delivery.send(text, silent=silent) is None:
+            continue
+        sent += 1
+        with storage.LOCK:
+            conn = conn_factory()
+            try:
+                conn.execute("INSERT OR REPLACE INTO hub_state VALUES (?, ?)",
+                             (key, now.isoformat()))
+            finally:
+                conn.close()
+    return sent
 
 
-def start_bot() -> bool:
-    settings = bot_settings()
-    if settings is None:
-        log.warning("Bot controls are off (TELEGRAM_BOT_TOKEN / TELEGRAM_OWNER_ID not set)")
-        return False
-    threading.Thread(target=_poll_forever, args=settings, daemon=True, name="bot").start()
-    return True
+def send_newsletter(edition: str | None = None) -> dict:
+    return newsletter.send(briefing.get_db, config(), bot.delivery_from_env(), edition)

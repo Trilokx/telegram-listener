@@ -1,13 +1,17 @@
 """Early signals: parsing, what is worth offering, wording and the measurement."""
+import io
 import json
 from datetime import datetime, timedelta
 
 import duckdb
+import pypdf
 import pytest
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 import alpha
 import alpha_sources
-import newsletter
+import brief
+import pdftext
 from schema import migrate
 
 NOW = datetime(2026, 3, 4, 12, 0)  # a Wednesday; 13:00 in Amsterdam
@@ -180,39 +184,19 @@ def test_a_failing_source_does_not_stop_the_others(path, monkeypatch):
     assert alpha.broken(conn, CONFIG) == [{"name": "broken", "error": "nope"}]
 
 
-def test_offer_is_capped_per_day_and_per_kind_and_silent_extras_stay_stored(path):
+def test_the_bulletin_gets_the_agenda_and_only_signals_that_matter(path):
     conn = duckdb.connect(path)
-    put(conn, *[hack(f"h{n}", n) for n in range(10)])
-    conn.close()
-
-    class Outbox:
-        sent = []
-
-        def send(self, topic, text, buttons):
-            self.sent.append((topic, text, buttons))
-            return len(self.sent)
-
-    outbox = Outbox()
-    assert alpha.publish(factory(path), CONFIG, outbox, NOW) == 3
-    assert alpha.publish(factory(path), CONFIG, outbox, NOW) == 0
-    topic, text, buttons = outbox.sent[0]
-    assert topic == "alpha" and buttons == [] and text.startswith("h9 lost $x in a hack")
-    assert "one source" in text and "seen 04-03 13:00" in text
-
-
-def test_morning_brief_shows_agenda_and_three_signals_or_nothing(path):
-    conn = duckdb.connect(path)
-    assert alpha.brief(conn, CONFIG, NOW - timedelta(days=1), NOW) == []
+    assert brief.signals(conn, CONFIG, NOW - timedelta(days=1), NOW) == []
     alpha._store(conn, CONFIG, "cal", {"agenda": [{
         "key": "k", "at": datetime(2026, 3, 4, 13, 30), "title": "USD CPI", "forecast": "3.6%",
         "previous": "3.7%"}]}, NOW)
     put(conn, hack("one", 5), hack("two", 4), alpha_sources.signal(
         "auction", "x", {"term": "10-Year Note", "yield": "4%", "cover": "2"}, None, NOW))
-    lines = alpha.brief(conn, CONFIG, NOW - timedelta(days=1), NOW)
-    assert "14:30 USD CPI (forecast 3.6%, previous 3.7%)" in lines
-    assert sum(line.startswith("•") for line in lines) == 2  # one per kind
-    body, _ids, _mode = newsletter.compose(conn, CONFIG, NOW)
-    assert "one lost $x in a hack" in body
+    # One per kind, and a signal below the threshold stays in the database only.
+    found = brief.signals(conn, CONFIG, NOW - timedelta(days=1), NOW)
+    assert len(found) == 1 and "one lost $x in a hack" in found[0]["text"]
+    ((label, lines),) = brief.agenda(conn, CONFIG, NOW)
+    assert label == "Today" and lines[0]["text"] == "14:30 · USD CPI"
 
 
 def test_hard_signal_reaches_the_now_shadow_log_once(path):
@@ -278,5 +262,39 @@ def test_old_signals_are_only_stored_unless_they_just_became_public(path):
     assert rows == {"hack:stale": True, "hack:filed": False, "hack:day": False}
     alpha.judge_hard(conn, CONFIG, NOW)
     assert conn.execute("SELECT count(*) FROM alert_log").fetchone()[0] == 0
-    brief = " ".join(alpha.brief(conn, CONFIG, NOW - timedelta(days=1), NOW))
-    assert "stale" not in brief
+    offered = " ".join(s["text"] for s in brief.signals(conn, CONFIG, NOW - timedelta(days=1), NOW))
+    assert "stale" not in offered
+
+
+def _pdf(pages: int, text: str = "") -> bytes:
+    writer = pypdf.PdfWriter()
+    for _ in range(pages):
+        page = writer.add_blank_page(width=300, height=300)
+        if text:
+            font = writer._add_object(DictionaryObject({
+                NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica")}))
+            page[NameObject("/Resources")] = DictionaryObject(
+                {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+            stream = DecodedStreamObject()
+            stream.set_data(f"BT /F1 12 Tf 10 100 Td ({text}) Tj ET".encode())
+            page[NameObject("/Contents")] = writer._add_object(stream)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def test_a_report_is_read_within_size_page_and_time_limits(monkeypatch):
+    assert "P 01/02/2026" in pdftext.read(_pdf(1, "P 01/02/2026 01/05/2026 $1,001"))
+    with pytest.raises(ValueError, match="pages"):
+        pdftext.read(_pdf(pdftext.MAX_PAGES + 1))
+    with pytest.raises(ValueError):
+        pdftext.read(b"not a pdf")
+    monkeypatch.setattr(pdftext, "MAX_BYTES", 10)
+    with pytest.raises(ValueError, match="larger"):
+        pdftext.read(_pdf(1))
+    assert alpha_sources._read_pdf(_pdf(1)) == ""
+    monkeypatch.setattr(pdftext, "MAX_BYTES", 5_000_000)
+    monkeypatch.setattr(pdftext, "MAX_SECONDS", 0.001)
+    with pytest.raises(ValueError, match="seconds"):
+        pdftext.read(_pdf(1))

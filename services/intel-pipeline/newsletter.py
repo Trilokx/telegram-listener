@@ -1,16 +1,19 @@
-"""Daily newsletter: at most five points, chosen by an editor or by rules.
+"""Bulletins: a few points per edition, chosen and worded by an editor.
 
 The editor is a model run on the host (``scripts/editor_host.py``). This module
-hands it candidate stories and accepts back only story ids and links that exist
-in the database. Without a usable answer the rules version is sent.
+hands it candidates, and accepts back only ids and links it handed out and
+numbers that stand in the text they came from. Without a usable answer nothing
+is sent. Each edition is sent once and covers what is new since the previous.
 """
 from __future__ import annotations
 
 import json
+import re
 import logging
 from datetime import datetime, timedelta
 
 import alpha
+import brief
 import hubconfig
 import processor
 import sources
@@ -20,44 +23,55 @@ import textmatch
 
 log = logging.getLogger("intel-pipeline.newsletter")
 
-VARIANTS = ("personal", "neutral")
-SEND_GRACE = timedelta(hours=3)
-MAX_WHAT, MAX_WHY = 200, 240
+VARIANT = "personal"
+EDITIONS = ("ochtend", "middag", "avond")
+ATTENTION = "attention:previous"
+FULL_CHARS = 20_000
+IMPORTANCE = ("hoog", "normaal")
+MAX_WHAT, MAX_WHY, MAX_SUMMARY, MAX_LINE = 160, 220, 240, 450
+# The previous version also recorded bulletins it never delivered; those do not
+# count. A "daily" row without a message id is one being sent right now.
+DELIVERED = "(chat_message_id IS NOT NULL OR mode = 'daily')"
 
 
-def due(now: datetime, hub: dict) -> tuple[str, datetime]:
-    """Today's local date and the moment (naive UTC) the newsletter is due."""
-    local = hubconfig.to_local(now, hub)
-    spec = hub["newsletter"]
-    free = hubconfig.is_free_day(local.date(), spec["extra_free_days"])
-    hour, minute = hubconfig.clock(spec["free_day" if free else "workday"])
-    return local.date().isoformat(), hubconfig.to_utc(
-        local.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    )
+def edition_at(now: datetime, hub: dict) -> str:
+    hour = hubconfig.to_local(now, hub).hour
+    return EDITIONS[0] if hour < 11 else EDITIONS[1] if hour < 16 else EDITIONS[2]
+
+
+def key_of(now: datetime, hub: dict, edition: str | None) -> str:
+    """The name of one bulletin: local date and edition."""
+    edition = edition or edition_at(now, hub)
+    if edition not in EDITIONS:
+        raise ValueError("unknown edition")
+    return f"{hubconfig.to_local(now, hub).date().isoformat()}-{edition}"
 
 
 def _period_start(conn, now: datetime) -> datetime:
+    # Only editions count: another kind of letter did not cover the same ground.
     last = conn.execute(
-        "SELECT max(sent_at) FROM newsletters WHERE sent_at < ?", (now,)
+        f"SELECT max(sent_at) FROM newsletters WHERE sent_at < ? AND {DELIVERED} "
+        "AND day LIKE '____-__-__-%'", (now,)
     ).fetchone()[0]
-    return max(last or now - timedelta(hours=24), now - timedelta(hours=72))
+    return max(last or now - timedelta(hours=24), now - timedelta(hours=36))
 
 
-def candidates(conn, config: dict, now: datetime, *, for_model: bool = False) -> list[dict]:
-    """Best stories since the previous newsletter."""
-    hub = hubconfig.settings(config)
-    mutes = stories.muted(conn, now)
-    found = [
-        story for story in stories.load(conn, config, _period_start(conn, now), until=now)
-        if not story["low_priority"]
-        and (story["llm_allowed"] or not for_model)
-        and not stories.is_muted(story, mutes)
-    ]
-    return found[: hub["newsletter"]["candidates"]]
+def _already_reported(conn, now: datetime) -> list[str]:
+    rows = conn.execute(
+        """SELECT points FROM editor_picks WHERE created_at > ? AND day IN
+           (SELECT day FROM newsletters WHERE sent_at <= ?)""",
+        (now - timedelta(hours=48), now),
+    ).fetchall()
+    found = []
+    for (raw,) in rows:
+        picks = json.loads(raw)
+        if isinstance(picks, dict):
+            found += [p["what"] for p in picks.get("points", [])]
+    return found[-40:]
 
 
 def letters(conn, config: dict, now: datetime) -> list[dict]:
-    """Newsletters since the previous selection, newest first, a few per source.
+    """Newsletters since the previous bulletin, newest first, a few per source.
 
     Their ids are negative message ids, so they cannot collide with story ids.
     """
@@ -83,225 +97,347 @@ def letters(conn, config: dict, now: datetime) -> list[dict]:
     return found[: spec["letters"]]
 
 
-def editor_job(conn, config: dict, now: datetime | None = None) -> dict | None:
-    """What the host editor needs, or None when there is nothing to do now."""
+def candidates(conn, config: dict, now: datetime) -> dict[int, dict]:
+    """Everything the editor may choose from, by id."""
+    hub = hubconfig.settings(config)
+    since = _period_start(conn, now)
+    mutes = stories.muted(conn, now)
+    opinion = brief.opinion_sources(config)
+    followed = stories.followed_sources(config)
+    found: dict[int, dict] = {}
+    per_domain: dict[str | None, int] = {}
+    per_source: dict[str, int] = {}
+    for story in stories.load(conn, config, since, until=now):
+        # Views are never a fact, nor a second source for one.
+        # Nor is anything taken or linked from a source that is no longer followed.
+        story = stories.without_sources(story, opinion | {
+            m["source_id"] for m in story["messages"] if m["source_id"] not in followed})
+        # A channel that was just joined brings old messages; those are not news.
+        if (story is None or story["last_seen"] < since
+                or story["first_seen"] < now - timedelta(hours=36)
+                or story["low_priority"] or not story["llm_allowed"]
+                or not story["links"] or stories.is_muted(story, mutes)
+                or all(m["source_id"] == "src:polymarket" for m in story["messages"])):
+            continue
+        domain = brief.domain_of(story["messages"][0]["group_name"], hub)
+        first = story["sources"][0]
+        if (per_domain.get(domain, 0) >= hub["newsletter"]["candidates_per_domain"]
+                or per_source.get(first, 0) >= hub["newsletter"]["candidates_per_source"]):
+            continue
+        per_domain[domain] = per_domain.get(domain, 0) + 1
+        per_source[first] = per_source.get(first, 0) + 1
+        names = {stories.public_link(m["link"], config): m["source"]
+                 for m in story["messages"] if m["link"]}
+        # A chat link inside a message may lead anywhere; only our own messages count.
+        links = [stories.public_link(link, config) for link in story["links"]]
+        links = [link for link in links
+                 if link in names or not link.startswith("https://t.me/")]
+        if not links:
+            continue
+        text = textmatch.strip_residue(story["messages"][0]["text"])[:hub["newsletter"]["story_chars"]]
+        if len(story["messages"]) > 1:
+            text += "\nLATER: " + story["messages"][-1]["text"][:300]
+        found[story["id"]] = {
+            "id": story["id"], "domain": domain, "text": text, "links": sorted(links, key=brief.is_pointer)[:4],
+            "name": story["sources"][0], "sources": story["sources"][:5],
+            # Everything that was said, for the second check.
+            "full": "\n---\n".join(m["text"] for m in story["messages"])[:FULL_CHARS],
+            # A link to a message is named after the channel that posted it.
+            "names": names,
+            "origins": story["origins"], "official": story["official"],
+        }
+    for item in letters(conn, config, now):
+        found[item["id"]] = {
+            "id": item["id"], "domain": None, "work": item["work"], "links": item["links"],
+            "text": item["text"][: hub["newsletter"]["letter_chars"]],
+            "name": item["source"], "sources": [item["source"]],
+            "full": item["text"][:FULL_CHARS],
+        }
+    for item in brief.signals(conn, config, since, now) + brief.markets(conn, config, now):
+        found[item["id"]] = item
+    return found
+
+
+def _picks(conn, key: str) -> dict | None:
+    row = conn.execute(
+        "SELECT points FROM editor_picks WHERE day = ? AND variant = ?", (key, VARIANT)
+    ).fetchone()
+    picks = json.loads(row[0]) if row else None
+    return picks if isinstance(picks, dict) else None
+
+
+def editor_job(conn, config: dict, edition: str | None = None,
+               now: datetime | None = None) -> dict | None:
+    """What the host editor needs, or None when there is nothing to choose."""
     now = now or hubconfig.utcnow()
     hub = hubconfig.settings(config)
-    day, send_at = due(now, hub)
-    lead = timedelta(minutes=hub["newsletter"]["editor_lead_minutes"])
-    if not send_at - lead <= now < send_at + SEND_GRACE:
+    key = key_of(now, hub, edition)
+    if conn.execute(f"SELECT 1 FROM newsletters WHERE day = ? AND {DELIVERED}",
+                    (key,)).fetchone() or _picks(conn, key):
         return None
-    if conn.execute("SELECT 1 FROM newsletters WHERE day = ?", (day,)).fetchone():
+    pool = candidates(conn, config, now)
+    voices = brief.voices(conn, config, now, hub["brief"]["voice_hours"])
+    if not pool and not voices:
         return None
-    done = {r[0] for r in conn.execute(
-        "SELECT variant FROM editor_picks WHERE day = ?", (day,)).fetchall()}
-    missing = [v for v in VARIANTS if v not in done]
-    pool = candidates(conn, config, now, for_model=True)
-    mail = letters(conn, config, now)
-    if not missing or not (pool or mail):
-        return None
-    feedback = {"useful": [], "noise": []}
-    for vote, text in conn.execute(
-        """
-        SELECT f.vote, m.raw_text FROM feedback f
-        JOIN story_events se ON se.story_id = f.story_id AND se.kind = 'new'
-        JOIN messages m ON m.id = se.msg_id
-        WHERE f.ts > ? ORDER BY f.ts DESC LIMIT 40
-        """,
-        (now - timedelta(days=30),),
-    ).fetchall():
-        feedback["useful" if vote == "up" else "noise"].append(stories.headline(text, 120))
     return {
-        "day": day,
-        "variants": missing,
+        "day": key,
         "points": hub["newsletter"]["points"],
+        "alpha_points": hub["alpha"]["brief_lines"],
         "work_points": hub["newsletter"]["work_points"],
         "work_focus": hub["newsletter"]["work_focus"],
-        "feedback": feedback,
+        "domains": {k: v["title"] for k, v in hub["brief"]["domains"].items()},
+        "already_reported": _already_reported(conn, now),
         "candidates": [
-            {
-                "story_id": s["id"],
-                "topic": s["topic"],
-                "independent_origins": s["origins"],
-                "official": s["official"],
-                "sources": s["sources"][:5],
-                "text": textmatch.strip_residue(s["messages"][0]["text"])[:600],
-                "latest": s["messages"][-1]["text"][:300] if len(s["messages"]) > 1 else "",
-                "links": s["links"][:4],
-            }
-            for s in pool
-        ] + [
-            {
-                "story_id": item["id"],
-                "newsletter": True,
-                "work": item["work"],
-                "sources": [item["source"]],
-                "text": item["text"][: hub["newsletter"]["letter_chars"]],
-                "links": item["links"],
-            }
-            for item in mail
+            {key_: item[key_] for key_ in
+             ("id", "domain", "text", "links", "sources", "origins", "official", "work", "full")
+             if item.get(key_) not in (None, False)}
+            for item in pool.values()
         ],
+        "voices": [{k: v[k] for k in ("id", "person", "date", "text")} for v in voices],
     }
 
 
 def _sentence(value, limit: int) -> str:
     # Links only come from the database, never from model text.
-    return " ".join(textmatch.URL_RE.sub("", str(value or "")).split())[:limit]
+    text = " ".join(textmatch.URL_RE.sub("", str(value or "")).split())
+    if len(text) <= limit:
+        return text
+    # Never half a sentence: it was checked whole and could now say something else.
+    end = max(text.rfind(mark, 0, limit) for mark in (". ", "! ", "? "))
+    return text[: end + 1] if end > 0 else ""
 
 
-def validate(conn, config: dict, points, now: datetime) -> list[dict]:
-    """Keep only points about real, recent, model-visible stories with their own link."""
+def validate(conn, config: dict, picks: dict, now: datetime) -> dict:
+    """Keep what points at handed-out material and states no number of its own."""
     hub = hubconfig.settings(config)
-    ids = []
-    for point in points if isinstance(points, list) else []:
-        if isinstance(point, dict) and type(point.get("story_id")) is int:
-            ids.append(point["story_id"])
-    start = _period_start(conn, now)
-    known = {
-        s["id"]: s for s in stories.load(conn, config, start, story_ids=ids)
-        if s["llm_allowed"] and s["last_seen"] >= start
-    }
-    known.update({item["id"]: item for item in letters(conn, config, now)})
-    accepted, seen, work_left = [], set(), hub["newsletter"]["work_points"]
-    for point in points if isinstance(points, list) else []:
-        if not isinstance(point, dict):
+    picks = picks if isinstance(picks, dict) else {}
+    pool = candidates(conn, config, now)
+    domains = set(hub["brief"]["domains"]) | {"alpha"}
+    accepted, seen, used_text = [], set(), []
+    counts = {"news": 0, "alpha": 0}
+    work_left, investigate = hub["newsletter"]["work_points"], ""
+    named: dict[str, int] = {}
+    raw_points = picks.get("points")
+    for point in raw_points if isinstance(raw_points, list) else []:
+        if not isinstance(point, dict) or type(point.get("story_id")) is not int:
             continue
-        story = known.get(point.get("story_id"))
+        item = pool.get(point["story_id"])
         what = _sentence(point.get("what"), MAX_WHAT)
-        if story is None or story["id"] in seen or not what:
+        if item is None or item["id"] in seen or not what or not brief.supported(what, item["text"]):
             continue
-        # The source group or the editor may mark a point as being about work.
-        if story.get("work") or point.get("work") is True:
+        domain = "alpha" if item["domain"] == "alpha" else point.get("domain")
+        if domain not in domains:
+            domain = item["domain"] or next(iter(hub["brief"]["domains"]))
+        kind = "alpha" if domain == "alpha" else "news"
+        limit = hub["alpha"]["brief_lines"] if kind == "alpha" else hub["newsletter"]["points"]
+        if counts[kind] >= limit:
+            continue
+        link = point.get("link")
+        # A full article beats a short message that only points at it.
+        best = item["links"][0]
+        if link not in item["links"] or (brief.is_pointer(link) and not brief.is_pointer(best)):
+            link = best
+        name = brief.source_name(link, item.get("names", {}).get(link, item["name"]))
+        if kind == "news" and named.get(name, 0) >= hub["newsletter"]["points_per_source"]:
+            continue
+        if item.get("work") or point.get("work") is True:
             if work_left <= 0:
                 continue
             work_left -= 1
-        link = point.get("link")
-        if link not in story["links"]:
-            link = story["links"][0] if story["links"] else None
-        seen.add(story["id"])
-        accepted.append({"story_id": story["id"], "what": what,
-                         "why": _sentence(point.get("why"), MAX_WHY), "link": link})
-    return accepted[: hub["newsletter"]["points"]]
+        counts[kind] += 1
+        named[name] = named.get(name, 0) + 1
+        seen.add(item["id"])
+        used_text.append(item["text"])
+        why = _sentence(point.get("why"), MAX_WHY)
+        if hub["brief"]["decimal_comma"]:
+            what, why = (re.sub(r"(\d)\.(\d+)%", r"\1,\2%", text) for text in (what, why))
+        # One point at most is worth a closer look.
+        look = "" if investigate else _sentence(point.get("uitzoeken"), MAX_WHY)
+        look = look if brief.supported(look, item["text"]) else ""
+        investigate = investigate or look
+        accepted.append({
+            "story_id": item["id"], "domain": domain, "what": what,
+            "why": why if brief.supported(why, item["text"]) else "",
+            "link": link, "name": name, "uitzoeken": look,
+            "belang": point.get("belang") if point.get("belang") in IMPORTANCE else "normaal",
+        })
+
+    voices = {v["id"]: v for v in brief.voices(conn, config, now, hub["brief"]["voice_hours"])}
+    everything = " ".join(v["text"] for v in voices.values())
+    neutral = re.compile("|".join(hub["brief"]["pronouns"]), re.IGNORECASE)
+    mood = _sentence(picks.get("mood"), MAX_LINE)
+    # A mood is only printed with the voices it rests on.
+    basis = picks.get("mood_voices")
+    basis = [voices[i] for i in basis if type(i) is int and i in voices] \
+        if isinstance(basis, list) else []
+    if not basis or neutral.search(mood) or not brief.supported(mood, everything):
+        mood = ""
+    elif mood:
+        people = list(dict.fromkeys(v["person"] for v in basis))
+        channels = len({v["person"] for v in voices.values()})
+        mood += (f" ({hub['labels']['based_on']}: {', '.join(people)}; {len(basis)} "
+                 f"{hub['labels']['messages']}, {len(people)}/{channels} "
+                 f"{hub['labels']['channels']})")
+    insights = []
+    raw = picks.get("insights")
+    for insight in raw if isinstance(raw, list) else []:
+        used = voices_of(insight, voices)
+        text = _sentence(insight.get("text"), MAX_LINE) if used else ""
+        if used and text.startswith(used[0]["person"] + " "):
+            # The name is already printed in front.
+            text = text.removeprefix(used[0]["person"]).strip()
+        text = text[:1].upper() + text[1:]
+        if (text and not neutral.search(text) and len(insights) < 2
+                and brief.supported(text, " ".join(v["text"] for v in used))):
+            insights.append({"person": f"{used[0]['person']} ({used[-1]['date']})", "text": text,
+                             "url": used[0]["link"], "more": [v["link"] for v in used[1:]]})
+
+    summary = _sentence(picks.get("summary"), MAX_SUMMARY)
+    if hub["brief"]["decimal_comma"]:
+        summary = re.sub(r"(\d)\.(\d+)%", r"\1,\2%", summary)
+    if not accepted or not brief.supported(summary, " ".join(used_text)):
+        summary = ""
+    return {"summary": summary, "points": accepted, "mood": mood, "insights": insights}
 
 
-def accept(conn, config: dict, day: str, variant: str, points,
-           now: datetime | None = None) -> int:
-    """Store a validated editor selection; returns the number of points kept."""
+def voices_of(insight, voices: dict) -> list[dict]:
+    """The messages one view rests on, oldest first, all from the same person."""
+    ids = insight.get("voice_ids") if isinstance(insight, dict) else None
+    found = [voices[i] for i in sorted({i for i in ids if type(i) is int}) if i in voices] \
+        if isinstance(ids, list) else []
+    return [v for v in found if v["person"] == found[0]["person"]]
+
+
+def accept(conn, config: dict, key: str, picks: dict, now: datetime | None = None) -> int:
+    """Store a validated editor answer; returns the number of points and insights."""
     now = now or hubconfig.utcnow()
     hub = hubconfig.settings(config)
-    if variant not in VARIANTS or day != due(now, hub)[0]:
-        raise ValueError("unknown variant or day")
-    kept = validate(conn, config, points, now)
-    if kept:
-        conn.execute(
-            "INSERT OR IGNORE INTO editor_picks VALUES (?, ?, ?, ?)",
-            (day, variant, json.dumps(kept), now),
-        )
-    return len(kept)
+    date, _, edition = key.rpartition("-")
+    if edition not in EDITIONS or key_of(now, hub, edition) != key:
+        raise ValueError("unknown bulletin")
+    kept = validate(conn, config, picks, now)
+    count = len(kept["points"]) + len(kept["insights"])
+    if count:
+        conn.execute("INSERT OR REPLACE INTO editor_picks VALUES (?, ?, ?, ?)",
+                     (key, VARIANT, json.dumps(kept), now))
+    return count
 
 
-def rules_points(pool: list[dict], count: int) -> list[dict]:
-    """Highest scores, at most two per topic."""
-    chosen, per_topic = [], {}
-    for story in pool:
-        if per_topic.get(story["topic"], 0) >= 2:
-            continue
-        per_topic[story["topic"]] = per_topic.get(story["topic"], 0) + 1
-        chosen.append({"story_id": story["id"], "what": story["headline"], "why": "",
-                       "link": story["links"][0] if story["links"] else None,
-                       "origins": story["origins"]})
-        if len(chosen) == count:
-            break
-    return chosen
+def document(conn, config: dict, key: str, picks: dict, market: dict, now: datetime) -> dict:
+    """The bulletin as data; ``brief.render`` lays it out."""
+    hub = hubconfig.settings(config)
+    labels, spec = hub["labels"], hub["brief"]
+    comma = spec["decimal_comma"]
+    edition = key.rpartition("-")[2]
+    sections = []
+    for domain, settings in spec["domains"].items():
+        section = {"title": settings["title"],
+                   "points": [p for p in picks["points"] if p["domain"] == domain]}
+        if settings.get("prices") and market["prices"]:
+            section["prices"] = [brief.price_row(*row, comma) for row in market["prices"]]
+            if spec["prices_page"]:
+                section["prices_source"] = (spec["prices_page"], spec["prices_name"])
+        if section["points"] or section.get("prices"):
+            sections.append(section)
+        if domain == spec["voices_after"]:
+            lines = []
+            if picks["mood"]:
+                lines.append({"text": picks["mood"]})
+            row = conn.execute("SELECT value FROM hub_state WHERE key = ?", (ATTENTION,)).fetchone()
+            attention = brief.attention_line(brief.attention(conn, config, now), market["themes"],
+                                             hub, json.loads(row[0]) if row else None)
+            if attention:
+                lines.append({"text": attention, "url": spec["themes_page"] if market["themes"] else None,
+                              "name": spec["themes_name"]})
+            lines += picks["insights"]
+            for line in picks["insights"]:
+                line["name"] = labels["message"]
+            if lines:
+                sections.append({"title": spec["voices_title"], "lines": lines})
+    return {
+        "title": labels["editions"][edition], "date": brief.local_date(now, hub),
+        "summary": picks["summary"], "summary_label": labels["summary"],
+        "investigate": labels["investigate"], "columns": labels["columns"],
+        "sections": sections, "alpha_title": labels["alpha"],
+        "alpha": [p for p in picks["points"] if p["domain"] == "alpha"],
+        "agenda_title": labels["agenda"], "agenda": brief.agenda(conn, config, now, market.get("earnings")),
+        "footer": labels["footer"],
+    }
 
 
-def compose(conn, config: dict, now: datetime | None = None) -> tuple[str, list[int], str]:
-    """Text, story ids and mode ("editor" or "rules") of the newsletter for ``now``."""
+def current(conn, config: dict, edition: str | None = None, now: datetime | None = None) -> dict:
+    """One bulletin as far as it exists, with what is broken or quiet."""
     now = now or hubconfig.utcnow()
     hub = hubconfig.settings(config)
-    labels = hub["labels"]
-    day = due(now, hub)[0]
-    row = conn.execute(
-        "SELECT points FROM editor_picks WHERE day = ? AND variant = 'personal'", (day,)
-    ).fetchone()
-    points = validate(conn, config, json.loads(row[0]), now) if row else []
-    mode = "editor" if points else "rules"
-    pool = candidates(conn, config, now)
-    if not points:
-        points = rules_points(pool, hub["newsletter"]["points"])
-
-    lines = [f"{labels['newsletter']} · {hubconfig.to_local(now, hub):%d-%m-%Y}"]
-    if mode == "rules":
-        lines.append(labels["rules_version"])
-    if not points:
-        lines += ["", labels["no_news"]]
-    for number, point in enumerate(points, 1):
-        lines += ["", f"{number}. {point['what']}"]
-        if point["why"]:
-            lines.append(point["why"])
-        elif point.get("origins"):
-            lines.append(f"{point['origins']} {labels['origins']}")
-        if point["link"]:
-            lines.append(point["link"])
-    used = {p["story_id"] for p in points}
-    radar = next((s for s in pool if s["topic"] == "radar" and s["id"] not in used), None)
-    if radar:
-        link = f" {radar['links'][0]}" if radar["links"] else ""
-        lines += ["", f"{labels['radar']}: {radar['headline']}{link}"]
-    lines += alpha.brief(conn, config, _period_start(conn, now), now)
+    key = key_of(now, hub, edition)
+    sent = conn.execute(
+        f"SELECT body, sent_at, chat_message_id FROM newsletters WHERE day = ? AND {DELIVERED}",
+        (key,)).fetchone()
+    picks = _picks(conn, key) or {"summary": "", "points": [], "mood": "", "insights": []}
     state = sources.health(conn, config, now)
-    state["broken"] += alpha.broken(conn, config)
-    if state["broken"]:
-        lines += ["", f"{labels['sources_broken']}: " + ", ".join(
-            f"{item['name']} ({item['error']})" for item in state["broken"])]
-    if state["quiet"]:
-        lines += ["", f"{labels['sources_quiet']}: " + ", ".join(
-            item["name"] for item in state["quiet"])]
-    return "\n".join(lines)[:4000], [p["story_id"] for p in points], mode
+    return {
+        "day": key, "sent": sent is not None, "text": sent[0] if sent else None,
+        "sent_at": str(sent[1]) if sent else None, "message_id": sent[2] if sent else None,
+        **picks,
+        "broken": [f"{i['name']} ({i['error']})" for i in
+                   state["broken"] + alpha.broken(conn, config)],
+        "quiet": [i["name"] for i in state["quiet"]],
+    }
 
 
-def keyboard(story_ids: list[int]) -> list[list[dict]]:
-    return [
-        [{"text": f"{number} {icon}", "callback_data": f"{code}:{story_id}"}
-         for code, icon in (("u", "👍"), ("n", "👎"), ("m", "🔕"), ("i", "🔍"))]
-        for number, story_id in enumerate(story_ids, 1)
-        if story_id > 0  # a newsletter point has no story to vote on
-    ]
-
-
-def run(conn_factory, config: dict, delivery=None, now: datetime | None = None) -> str | None:
-    """Send today's newsletter once, when it is due. Returns the mode used."""
+def send(conn_factory, config: dict, delivery, edition: str | None = None,
+         now: datetime | None = None, fetch_market=brief.quotes) -> dict:
+    """Send one edition once. ``status`` says what happened."""
     now = now or hubconfig.utcnow()
-    hub = hubconfig.settings(config)
-    day, send_at = due(now, hub)
-    if not send_at <= now < send_at + SEND_GRACE:
-        return None
     with storage.LOCK:
         conn = conn_factory()
         try:
-            if conn.execute("SELECT 1 FROM newsletters WHERE day = ?", (day,)).fetchone():
-                return None
-            body, story_ids, mode = compose(conn, config, now)
-            picks = dict(conn.execute(
-                "SELECT variant, points FROM editor_picks WHERE day = ?", (day,)).fetchall())
+            found = current(conn, config, edition, now)
         finally:
             conn.close()
-    message_id = None
-    if delivery is not None:
-        message_id = delivery.send("newsletter", body, keyboard(story_ids))
-        if message_id is None:
-            return None  # retried on the next run within the grace period
+    if found["sent"]:
+        # Without a message id it is being sent now, or nobody knows whether it arrived.
+        status = "already_sent" if found["message_id"] is not None else "send_unknown"
+        return {**found, "status": status}
+    if not found["points"] and not found["insights"]:
+        return {**found, "status": "no_selection"}
+    if delivery is None:
+        return {**found, "status": "no_delivery"}
+    market = fetch_market(config)
+    key = found["day"]
     with storage.LOCK:
         conn = conn_factory()
         try:
-            conn.execute(
-                "INSERT OR IGNORE INTO newsletters VALUES (?, ?, ?, ?, ?, ?)",
-                (day, now, message_id, mode, body, json.dumps(story_ids)),
-            )
+            doc = document(conn, config, key, {k: found[k] for k in
+                           ("summary", "points", "mood", "insights")}, market, now)
+            rich, plain = brief.render(doc, rich=True), brief.render(doc, rich=False)
+            claimed = conn.execute(
+                f"SELECT chat_message_id FROM newsletters WHERE day = ? AND {DELIVERED}",
+                (key,)).fetchone()
+            if claimed:
+                status = "already_sent" if claimed[0] is not None else "send_unknown"
+                return {**found, "status": status}
+            # Claimed before sending, so a second run cannot send it again.
+            conn.execute("INSERT OR REPLACE INTO newsletters VALUES (?, ?, NULL, 'daily', ?, ?)",
+                         (key, now, rich, json.dumps([p["story_id"] for p in found["points"]])))
         finally:
             conn.close()
-    if len(picks) == 2:
-        first, second = ({p["story_id"] for p in json.loads(picks[v])} for v in VARIANTS)
-        log.info("Editor comparison %s: %d of %d points also chosen without a profile",
-                 day, len(first & second), len(first))
-    return mode
+    message_id = delivery.send_rich(rich, plain, silent=True)
+    with storage.LOCK:
+        conn = conn_factory()
+        try:
+            if message_id is None:
+                # The claim goes only when the message certainly did not arrive; a second
+                # send after a time-out could deliver the same bulletin twice.
+                if not getattr(getattr(delivery, "api", None), "refused", False):
+                    return {**found, "status": "send_unknown"}
+                conn.execute("DELETE FROM newsletters WHERE day = ?", (key,))
+                return {**found, "status": "send_failed"}
+            conn.execute("UPDATE newsletters SET chat_message_id = ? WHERE day = ?",
+                         (message_id, key))
+            conn.execute("INSERT OR REPLACE INTO hub_state VALUES (?, ?)",
+                         (ATTENTION, json.dumps(dict(brief.attention(conn, config, now)))))
+        finally:
+            conn.close()
+    return {**found, "status": "sent", "sent": True, "text": rich, "sent_at": str(now),
+            "message_id": message_id}

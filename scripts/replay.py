@@ -25,7 +25,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "services" / "in
 import alerts  # noqa: E402
 import hubconfig  # noqa: E402
 import processor  # noqa: E402
-import publisher  # noqa: E402
 import stories  # noqa: E402
 from schema import migrate  # noqa: E402
 
@@ -128,19 +127,10 @@ def replay(work: str, config: dict, with_prices: bool) -> dict:
             alerts.evaluate(conn, {**config, "sources": []}, near, [item], at)
 
     days = {r[0] for r in conn.execute("SELECT DISTINCT published_at::DATE FROM messages").fetchall()}
-    posts = Counter()
-    for story in found:
-        # As posting would see it: origins known within twelve hours, not muted.
-        if publisher.eligible(story, hub, story["first_seen"], []):
-            posts[(story["first_seen"].date(), story["topic"])] += 1
-    capped = Counter()
-    for (_day, topic), number in posts.items():
-        capped[topic] += min(number, hub["topics"][topic]["daily_cap"])
     summary = {
         "messages": conn.execute("SELECT count(*) FROM messages").fetchone()[0],
         "stories": len(found),
         "days": len(days),
-        "posts_per_day": {t: round(n / len(days), 1) for t, n in capped.items()},
         "would_alert": conn.execute(
             "SELECT at, rule, reason, delivery, headline, story_id FROM alert_log "
             "WHERE decision = 'would_alert' ORDER BY at").fetchall(),
@@ -166,7 +156,6 @@ def report(summary: dict, config: dict, excluded: list[str], last: int = 20) -> 
         f"({len(alerts_found) / max(summary['days'], 1):.2f} per day with data), per rule "
         f"{dict(per_rule)}; delivery {dict(Counter(row[3] for row in alerts_found))}.",
         f"Rejected: {summary['rejected']}",
-        f"Story messages per day and topic, daily caps applied: {summary['posts_per_day']}",
         "", f"Last {min(last, len(alerts_found))} (local time):",
     ]
     for at, rule, reason, delivery, headline, _story in alerts_found[-last:]:

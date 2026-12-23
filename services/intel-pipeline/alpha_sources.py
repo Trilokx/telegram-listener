@@ -13,6 +13,7 @@ from __future__ import annotations
 import html
 import io
 import json
+import logging
 import re
 import statistics
 import time
@@ -21,7 +22,10 @@ from datetime import datetime, timedelta, timezone
 from xml.etree import ElementTree as ET
 from zoneinfo import ZoneInfo
 
+import pdftext
 import sources
+
+log = logging.getLogger("intel-pipeline.alpha")
 
 EASTERN = ZoneInfo("America/New_York")
 MATERIAL_ITEMS = ("1.01", "1.03", "2.01", "4.02", "5.02")
@@ -191,12 +195,13 @@ def insider_buys(spec: dict, state: dict, now: datetime, fetch) -> dict:
             signals.append(signal(
                 "cluster", f"{filing['symbol']}:{len(buyers)}",
                 {**data, "buyers": len(buyers), "amount": money(total)}, entry["url"],
-                happened, asset=filing["symbol"], score=4, public_at=entry["at"],
+                happened, asset=filing["symbol"], public_at=entry["at"],
+                score=4 if total >= spec.get("large_buy", 500_000) else 2,
             ))
         elif filing["value"] >= spec.get("large_buy", 500_000):
             signals.append(signal(
                 "insider", entry["number"], data, entry["url"], happened,
-                asset=filing["symbol"], score=2, public_at=entry["at"],
+                asset=filing["symbol"], score=3, public_at=entry["at"],
             ))
     state["buys"] = book
     return {"signals": signals}
@@ -224,13 +229,11 @@ def parse_report(text: str) -> list[dict]:
 
 
 def _read_pdf(body: bytes) -> str:
+    """Empty for a report that cannot be read; its link is still reported."""
     try:
-        import pypdf
-    except ImportError:
-        return ""
-    try:
-        return "\n".join(p.extract_text() or "" for p in pypdf.PdfReader(io.BytesIO(body)).pages)
-    except Exception:
+        return pdftext.read(body)
+    except ValueError as exc:
+        log.warning("Report not read: %s", exc)
         return ""
 
 
