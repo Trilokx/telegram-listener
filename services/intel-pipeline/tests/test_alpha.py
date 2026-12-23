@@ -261,3 +261,22 @@ def test_jumps_need_volume_and_large_trades_need_a_followed_market(path):
     assert [j["data"]["title"] for j in alpha.market_jumps(conn, CONFIG, NOW)] == ["big"]
     bets = [{"kind": "bet", "data": {"slug": slug}} for slug in ("big", "sport", "other")]
     assert [b["data"]["slug"] for b in alpha._followed(conn, CONFIG, bets)] == ["big"]
+
+
+def test_old_signals_are_only_stored_unless_they_just_became_public(path):
+    old = NOW - timedelta(days=20)
+
+    def bet(key, happened, **extra):
+        return alpha_sources.signal(
+            "hack", key, {"name": key, "amount": "$x", "technique": "unknown"}, None, happened,
+            certainty="single", asset="BASE", score=5, **extra)
+
+    conn = duckdb.connect(path)
+    put(conn, bet("stale", old, hard=True), bet("filed", old, public_at=NOW - timedelta(hours=3)),
+        bet("day", (NOW - timedelta(days=2)).replace(hour=0, minute=0)))
+    rows = dict(conn.execute("SELECT key, backlog FROM alpha_signals").fetchall())
+    assert rows == {"hack:stale": True, "hack:filed": False, "hack:day": False}
+    alpha.judge_hard(conn, CONFIG, NOW)
+    assert conn.execute("SELECT count(*) FROM alert_log").fetchone()[0] == 0
+    brief = " ".join(alpha.brief(conn, CONFIG, NOW - timedelta(days=1), NOW))
+    assert "stale" not in brief

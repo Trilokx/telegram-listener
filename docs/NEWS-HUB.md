@@ -32,7 +32,12 @@ Polymarket ────────┘
 - **Now.** Official fixed events, several channels with independent origins, and
   price shocks confirmed by news are written to the `alert_log` table with what
   would have happened (sound, silent, suppressed) and what was rejected. There
-  is no code path from these rules to Telegram.
+  is no code path from these rules to Telegram. Several channels count from
+  `strong_origins` (3) independent origins, or from `cluster_origins` (2) with
+  an `impact_words` hit. A headline that only says a price passed a level never
+  counts. Within `follow_hours` a later cluster naming the same subject is the
+  same event (`broad_words` are no subject; crisis headlines are exempt), and at
+  most `daily_cap` a day are kept, crisis headlines excepted.
 - **Bot.** Buttons Useful, Noise, Mute 7 days and Investigate (recorded only).
   `/sources` lists sources with on/off; forwarding a channel post or sending a
   `t.me` or feed link proposes adding it. Switching off only stops reading; the
@@ -53,7 +58,9 @@ and was seen, one sentence with the number, its source and its certainty, at
 most `daily_cap` a day and silently. The newsletter adds today's agenda, at most
 `brief_lines` signals and, once a week, how each kind has done; below twenty
 observations no conclusion is drawn. No model is involved and nothing is advice.
-Wording can be replaced under `hub.alpha.texts`.
+Wording can be replaced under `hub.alpha.texts`. A signal that had already been
+public for more than `backlog_hours` (48) when first seen is stored but never
+offered, listed in the newsletter, passed to "Now" or measured.
 
 ## Configuration
 

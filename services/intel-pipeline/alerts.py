@@ -30,6 +30,16 @@ _EVENTS = {
 }
 _HACK_RE = re.compile(r"\b(hack(ed)?|exploit(ed)?|breach(ed)?|drained)\b", re.IGNORECASE)
 _AMOUNT_RE = re.compile(r"\$\s?(\d+(?:\.\d+)?)\s?(m\b|mn\b|million|b\b|bn\b|billion)", re.IGNORECASE)
+# A headline that says nothing but that a price passed a level, with no cause.
+_PRICE_LEVEL_RE = re.compile(
+    r"^\W*(?:(?:breaking|just in|new|alert|update)\W+)?(?:[\w$.&/'-]+\s+){1,4}?"
+    r"(?:falls?|drops?|dips?|slips?|sinks?|rises?|climbs?|surges?|jumps?|breaks?|tops?|"
+    r"crosses|reclaims?|hits?|reaches|trad\w+)\s+"
+    r"(?:(?:back\s+)?(?:below|above|under|over|past|through|to|at)\s+)?"
+    r"\$\d[\d,]*(?:\.\d+)?k?(?![\w.,]*\s*(?:million|billion|trillion|mn|bn|m|b)\b)"
+    r"(?:\s+(?:per|a|an)\s+\w+)?"
+    r"(?:\s+for the first time\b[^,;:]{0,40}|\s+since [\w ]{3,25}|\s+again|\s+today)?\W*$",
+    re.IGNORECASE)
 _OUTAGE_RE = re.compile(r"\b(outage|elevated errors?|degraded|unavailable|down)\b", re.IGNORECASE)
 
 
@@ -91,27 +101,41 @@ def cluster(story: dict, rules: dict, channels: int | None = None,
 def judge_cluster(story: dict, text: str, rules: dict) -> tuple[str, str] | None:
     """Rule b: ("would_alert" or "rejected", reason), or None when too few report it.
 
-    The usual bar is several channels on an impact subject. A headline that names
-    a grave event needs fewer channels.
+    Several channels count when enough independent origins stand behind them, or
+    with fewer origins on an impact subject. A headline that names a grave event
+    needs fewer channels. A bare price level never counts.
     """
-    found = cluster(story, rules)
+    window = f"within {rules['cluster_minutes']} minutes"
+    bare = _PRICE_LEVEL_RE.search(story["headline"]) is not None
+    found = cluster(story, rules, enough=rules["strong_origins"])
     reason = None
     if found:
         inside, origins = found
+        channels = len({m["source_id"] for m in inside})
+        if bare:
+            return "rejected", "bare price level"
+        if origins >= rules["strong_origins"]:
+            return "would_alert", f"{origins} origins, {channels} channels {window}"
         if origins < rules["cluster_origins"]:
             reason = "several channels but one origin"
         elif not _words(text, rules["impact_words"]):
             reason = "no impact subject"
         else:
-            channels = len({m["source_id"] for m in inside})
-            return "would_alert", f"{channels} channels within {rules['cluster_minutes']} minutes"
-    if _words(story["headline"], rules["severe_words"]):
+            return "would_alert", f"{channels} channels {window}"
+    if not bare and _words(story["headline"], rules["severe_words"]):
         grave = cluster(story, rules, rules["severe_channels"], rules["severe_origins"])
         if grave and grave[1] >= rules["severe_origins"]:
             channels = len({m["source_id"] for m in grave[0]})
-            return "would_alert", (f"grave event, {channels} channels within "
-                                   f"{rules['cluster_minutes']} minutes")
+            return "would_alert", f"grave event, {channels} channels {window}"
     return ("rejected", reason) if reason else None
+
+
+def _subjects_of(headline: str, broad: list[str]) -> set[str]:
+    return {
+        token for token in textmatch.tokens(headline)
+        if " " not in token and len(token) >= 3 and token[0].isalpha()
+        and not _words(token, broad)
+    }
 
 
 def price_shocks(candles: list[dict], rules: dict) -> list[dict]:
@@ -205,9 +229,16 @@ def _decide(conn, hub: dict, story_id: int, rule: str, reason: str, headline: st
     ).fetchall()]
     # Follow-ups about the same platform within a day are the same event.
     platforms = [p for p in hub["now"]["platforms"] if _words(headline, [p])]
+    followed: set[str] = set()
+    if rule == "b" and not crisis:
+        for (other,) in conn.execute(
+            "SELECT headline FROM alert_log WHERE decision = 'would_alert' AND at > ? "
+            "AND at <= ?", (at - timedelta(hours=hub["now"]["follow_hours"]), at),
+        ).fetchall():
+            followed |= _subjects_of(other, hub["now"]["broad_words"])
     if stories.is_muted({"headline": headline}, recent) or any(
         _words(other, platforms) for other in recent
-    ):
+    ) or followed & _subjects_of(headline, hub["now"]["broad_words"]):
         _log(conn, story_id, rule, "rejected", "same event already reported", "none", headline, at)
         return
     delivery = _delivery(at, crisis, hub)

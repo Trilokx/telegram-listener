@@ -29,8 +29,9 @@ MATERIAL_ITEMS = ("1.01", "1.03", "2.01", "4.02", "5.02")
 
 def signal(kind: str, key: str, data: dict, url: str | None, happened_at: datetime | None,
            *, certainty: str = "official", asset: str | None = None, score: float = 1.0,
-           hard: bool = False) -> dict:
-    return {"kind": kind, "key": f"{kind}:{key}", "data": data, "url": url,
+           hard: bool = False, public_at: datetime | None = None) -> dict:
+    """``public_at`` is when it became known, if that is not when it happened."""
+    return {"public_at": public_at, "kind": kind, "key": f"{kind}:{key}", "data": data, "url": url,
             "happened_at": happened_at, "certainty": certainty, "asset": asset,
             "score": score, "hard": hard}
 
@@ -190,12 +191,12 @@ def insider_buys(spec: dict, state: dict, now: datetime, fetch) -> dict:
             signals.append(signal(
                 "cluster", f"{filing['symbol']}:{len(buyers)}",
                 {**data, "buyers": len(buyers), "amount": money(total)}, entry["url"],
-                happened, asset=filing["symbol"], score=4,
+                happened, asset=filing["symbol"], score=4, public_at=entry["at"],
             ))
         elif filing["value"] >= spec.get("large_buy", 500_000):
             signals.append(signal(
                 "insider", entry["number"], data, entry["url"], happened,
-                asset=filing["symbol"], score=2,
+                asset=filing["symbol"], score=2, public_at=entry["at"],
             ))
     state["buys"] = book
     return {"signals": signals}
@@ -265,7 +266,8 @@ def house_reports(spec: dict, state: dict, now: datetime, fetch) -> dict:
         member = f"{row['First']} {row['Last']} ({row['StateDst']})"
         data = {"member": member, "filed": filed.date().isoformat()}
         if not trades:
-            signals.append(signal("report", row["DocID"], data, url, filed, score=0.5))
+            signals.append(signal("report", row["DocID"], data, url, filed, score=0.5,
+                                  public_at=filed))
             continue
         largest = max(trades, key=lambda t: t["low"])
         data.update({
@@ -279,7 +281,7 @@ def house_reports(spec: dict, state: dict, now: datetime, fetch) -> dict:
         })
         signals.append(signal(
             "trades", row["DocID"], data, url, largest["traded"], asset=largest["symbol"],
-            score=2 if largest["low"] >= 100_000 else 1,
+            score=2 if largest["low"] >= 100_000 else 1, public_at=filed,
         ))
     return {"signals": signals}
 
@@ -311,6 +313,8 @@ def hacks(spec: dict, state: dict, now: datetime, fetch) -> dict:
             item.get("source") or spec.get("page_url"), happened, certainty="single",
             asset=spec.get("asset"), score=4 if amount >= 100e6 else 2,
             hard=amount >= spec.get("hard_amount", 100e6),
+            # Listed since the previous round, so only now public.
+            public_at=None if first else now,
         ))
     return {"signals": signals}
 
@@ -418,13 +422,18 @@ def positions(spec: dict, state: dict, now: datetime, fetch) -> dict:
             continue
         limit = _percentile([abs(c) for c in changes[1:]], spec.get("share", 0.95))
         day = _iso(rows[0]["report_date_as_yyyy_mm_dd"])
+        before = state.setdefault("latest", {}).get(market["name"])
+        state["latest"][market["name"]] = day.date().isoformat()
         if abs(changes[0]) < limit or day < now - timedelta(days=11):
             continue
+        # A week that was not there last round is new; otherwise it came out on Friday.
+        public = now if before and before != day.date().isoformat() else (
+            day + timedelta(days=3, hours=20))
         signals.append(signal(
             "position", f"{market['name']}:{day.date()}",
             {"market": market["name"], "change": f"{changes[0]:+,}", "net": f"{nets[0]:+,}",
              "typical": f"{statistics.median(abs(c) for c in changes[1:]):,.0f}"},
-            spec.get("page_url"), day, asset=market.get("asset"), score=2,
+            spec.get("page_url"), day, asset=market.get("asset"), score=2, public_at=public,
         ))
     return {"signals": signals}
 

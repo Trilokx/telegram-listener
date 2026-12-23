@@ -51,14 +51,23 @@ def _store(conn, config: dict, name: str, result: dict, now: datetime) -> int:
         conn.execute(
             """
             INSERT INTO alpha_signals (key, kind, data, url, happened_at, seen_at, certainty,
-                                       asset, score, hard, source)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                       asset, score, hard, source, backlog)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (item["key"], item["kind"], json.dumps(item["data"]), item["url"],
-             item["happened_at"], now, item["certainty"], asset, item["score"], item["hard"], name),
+             item["happened_at"], now, item["certainty"], asset, item["score"], item["hard"], name,
+             _backlog(item, spec, now)),
         )
         stored += 1
     return stored
+
+
+def _backlog(item: dict, spec: dict, now: datetime) -> bool:
+    """True when this was already public for long before it was first seen."""
+    public = item["public_at"] or item["happened_at"] or now
+    if public.hour == public.minute == public.second == 0:
+        public += timedelta(days=1)  # only a day is known
+    return public < now - timedelta(hours=spec["backlog_hours"])
 
 
 def _symbol(item: dict, spec: dict) -> str | None:
@@ -271,7 +280,7 @@ def publish(conn_factory, config: dict, delivery, now: datetime | None = None) -
         conn = conn_factory()
         try:
             today = _load(conn, "posted_at >= ?", (hubconfig.day_start(now, hub),))
-            found = _load(conn, "posted_at IS NULL AND seen_at > ?",
+            found = _load(conn, "posted_at IS NULL AND NOT backlog AND seen_at > ?",
                           (now - timedelta(hours=spec["max_age_hours"]),))
         finally:
             conn.close()
@@ -297,7 +306,7 @@ def judge_hard(conn, config: dict, now: datetime | None = None) -> None:
     """Hard cases are offered to the "Now" rules, which stay in shadow."""
     now = now or hubconfig.utcnow()
     hub = hubconfig.settings(config)
-    for item in _load(conn, "hard AND seen_at > ?", (now - timedelta(hours=1),)):
+    for item in _load(conn, "hard AND NOT backlog AND seen_at > ?", (now - timedelta(hours=1),)):
         what, why = wording(item, hub)
         alerts._decide(conn, hub, -1, "d", f"hard signal: {item['kind']}", what,
                        f"{what} {why}", now)
@@ -324,7 +333,7 @@ def brief(conn, config: dict, since: datetime, now: datetime) -> list[str]:
                      (("forecast", forecast), ("previous", previous)) if value]
             suffix = f" ({', '.join(extra)})" if extra else ""
             lines.append(f"{hubconfig.to_local(at, hub):%H:%M} {title}{suffix}")
-    found = _load(conn, "seen_at > ? AND seen_at <= ?", (since, now))
+    found = _load(conn, "NOT backlog AND seen_at > ? AND seen_at <= ?", (since, now))
     chosen = _pick(found, hub["alpha"]["brief_lines"], 1, {})
     if chosen:
         lines += ["", f"{labels['alpha']}:"]
@@ -365,7 +374,7 @@ def measure(conn_factory, config: dict, now: datetime | None = None, prices=pric
             rows = conn.execute(
                 """
                 SELECT id, asset, seen_at, price_0, price_1h, price_24h, price_7d
-                FROM alpha_signals WHERE asset IS NOT NULL AND seen_at > ?
+                FROM alpha_signals WHERE asset IS NOT NULL AND NOT backlog AND seen_at > ?
                 """,
                 (now - timedelta(days=9),),
             ).fetchall()

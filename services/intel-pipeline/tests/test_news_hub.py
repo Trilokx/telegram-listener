@@ -262,7 +262,7 @@ def test_now_would_alert_on_independent_reports(path):
         path, ("-1001", "Missile strike hits the northern harbour district"),
         ("-1002", "Northern harbour district hit by missile strike, witnesses say", 4),
         ("-1003", "Missile strike hits northern harbour district, video shows - EXAMPLE TV", 3))
-    assert rows == [("would_alert", "b", "3 channels within 15 minutes (crisis)", "sound")]
+    assert rows == [("would_alert", "b", "3 origins, 3 channels within 15 minutes (crisis)", "sound")]
 
 
 def test_now_official_fixed_event_and_no_way_to_send(path):
@@ -535,3 +535,35 @@ def test_grave_headline_needs_fewer_channels_but_still_two_origins():
                    ("b", "Auditors flag the harbour firm's accounts"),
                    ("c", "Board of the harbour operator meets on reporting controls"))
     assert judge(three)[0] == "would_alert"
+
+
+def test_three_origins_count_without_an_impact_word_but_a_bare_level_never():
+    rules = hubconfig.settings(CONFIG)["now"]
+
+    def judge(*messages):
+        return alerts.judge_cluster(_story(*messages), " ".join(t for _, t in messages), rules)
+
+    assert judge(("a", "Shipyard files for a public offering"),
+                 ("b", "The yard hands in papers to list its shares"),
+                 ("c", "Prospectus of the shipbuilder is now public"))[1].startswith("3 origins")
+    for level in ("JUST IN: $ABC falls below $0.85 for the first time since November 2024.",
+                  "Copper rises above $10,000 per tonne"):
+        assert judge(("a", level), ("b", "Another desk sees the same level"),
+                     ("c", "A third account notes it too")) == ("rejected", "bare price level")
+    for news in ("Copper rises above $10,000 after mine collapse",
+                 "Firm raises $5 billion from investors"):
+        assert alerts._PRICE_LEVEL_RE.search(news) is None
+
+
+def test_a_follow_up_about_the_same_subject_is_one_alert(path):
+    conn = duckdb.connect(path)
+    hub = hubconfig.settings(CONFIG)
+    for number, (headline, hours) in enumerate((
+            ("HARBOUR BOARD LEAVES FEES UNCHANGED", 0),
+            ("HARBOUR'S CHAIR: ONE MEMBER WILL NOT VOTE", 1),
+            ("TRUMP SIGNS THE SHIPPING BILL", 2),
+            ("HARBOUR PILOTS GO ON STRIKE", 9))):
+        alerts._decide(conn, hub, number + 1, "b", "r", headline, headline,
+                       NOW + timedelta(hours=hours))
+    rows = conn.execute("SELECT decision FROM alert_log ORDER BY at").fetchall()
+    assert [r[0] for r in rows] == ["would_alert", "rejected", "would_alert", "would_alert"]

@@ -204,7 +204,7 @@ def migrate(conn) -> None:
             id BIGINT PRIMARY KEY DEFAULT NEXTVAL('alpha_id_seq'), key VARCHAR UNIQUE,
             kind VARCHAR, data VARCHAR, url VARCHAR, happened_at TIMESTAMP, seen_at TIMESTAMP,
             certainty VARCHAR, asset VARCHAR, score DOUBLE, hard BOOLEAN, source VARCHAR,
-            posted_at TIMESTAMP, {prices})"""
+            posted_at TIMESTAMP, backlog BOOLEAN, {prices})"""
     )
 
     for index in (

@@ -86,6 +86,17 @@ DEFAULTS = {
         "cluster_minutes": 15,
         "cluster_channels": 3,
         "cluster_origins": 2,
+        # This many independent origins count without an impact word.
+        "strong_origins": 3,
+        # A later cluster that names the same subject as an alert within these
+        # hours is the same event. These words are too broad to be a subject.
+        "follow_hours": 6,
+        "broad_words": [
+            "trump", "president", "china", "announce*", "report*", "say*", "market*",
+            "price*", "stock*", "share*", "million", "billion", "first", "time", "since",
+            "news", "today", "year*", "month*", "week*", "day*", "plan*", "source*",
+            "update*", "amid", "official*", "bbg", "rtrs",
+        ],
         # A trailing "*" matches any ending of the word. Grouped by kind of event.
         "impact_words": [
             # conflict and disaster
@@ -134,6 +145,8 @@ DEFAULTS["alpha"] = {
     "daily_cap": 8,
     "kind_cap": 3,
     "max_age_hours": 24,
+    # Signals that were public for longer than this when first seen are only stored.
+    "backlog_hours": 48,
     "brief_lines": 3,
     "weekly_day": 0,
     "sources": {},
