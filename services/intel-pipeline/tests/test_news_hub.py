@@ -306,6 +306,11 @@ def test_attention_counts_channels_not_copies(path):
                               "Forwarded: $XYZ soon", "Forwarded: $XYZ soon", "Forwarded: $XYZ soon")):
         add(conn, f"-100{n}", text)
     assert brief.attention(conn, CONFIG, NOW) == [("ABC", 3)]
+    hub = hubconfig.settings(CONFIG)
+    first = brief.attention_line([("ABC", 3)], [], hub)
+    assert "ABC (3" in first and "previous" not in first
+    assert "previous bulletin 5" in brief.attention_line([("ABC", 3)], [], hub, {"ABC": 5})
+    assert "new)" in brief.attention_line([("ABC", 3)], [], hub, {})
 
 
 def test_prices_themes_markets_and_agenda(path):

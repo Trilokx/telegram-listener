@@ -16,6 +16,7 @@ DEFAULTS = {
         "summary": "In short",
         "message": "message",
         "footer": "No advice.",
+        "previous_bulletin": "previous bulletin", "new_here": "new",
         "attention": "Attention in our channels",
         "channels": "channels",
         "volume": "24-hour volume by theme",

@@ -270,12 +270,22 @@ def price_row(name: str, price: float, change: float, comma: bool) -> tuple[str,
     return name, "$" + _decimal(price, places, comma), sign + _decimal(change, 1, comma) + "%"
 
 
-def attention_line(counted: list, themes: list, hub: dict) -> str:
+def attention_line(counted: list, themes: list, hub: dict,
+                   before: dict | None = None) -> str:
+    """``before`` is what the previous bulletin counted; without it no change is stated."""
     labels, comma = hub["labels"], hub["brief"]["decimal_comma"]
     parts = []
     if counted:
+        def change_since(symbol: str) -> str:
+            if before is None:
+                return ""
+            if symbol not in before:
+                return f", {labels['new_here']}"
+            return f", {labels['previous_bulletin']} {before[symbol]}"
+
         parts.append(labels["attention"] + ": " + ", ".join(
-            f"{symbol} ({count} {labels['channels']})" for symbol, count in counted) + ".")
+            f"{symbol} ({count} {labels['channels']}{change_since(symbol)})"
+            for symbol, count in counted) + ".")
     if themes:
         # Ranked by trade, but a total says nothing to a reader; the change does.
         names = hub["brief"]["theme_names"]

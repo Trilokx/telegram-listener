@@ -24,6 +24,7 @@ log = logging.getLogger("intel-pipeline.newsletter")
 
 VARIANT = "personal"
 EDITIONS = ("ochtend", "middag", "avond")
+ATTENTION = "attention:previous"
 IMPORTANCE = ("hoog", "normaal")
 MAX_WHAT, MAX_WHY, MAX_SUMMARY, MAX_LINE = 160, 220, 240, 300
 # The previous version also recorded bulletins it never delivered; those do not
@@ -289,7 +290,9 @@ def document(conn, config: dict, key: str, picks: dict, market: dict, now: datet
             lines = []
             if picks["mood"]:
                 lines.append({"text": picks["mood"]})
-            attention = brief.attention_line(brief.attention(conn, config, now), market["themes"], hub)
+            row = conn.execute("SELECT value FROM hub_state WHERE key = ?", (ATTENTION,)).fetchone()
+            attention = brief.attention_line(brief.attention(conn, config, now), market["themes"],
+                                             hub, json.loads(row[0]) if row else None)
             if attention:
                 lines.append({"text": attention, "url": spec["themes_page"] if market["themes"] else None,
                               "name": spec["themes_name"]})
@@ -370,6 +373,8 @@ def send(conn_factory, config: dict, delivery, edition: str | None = None,
                 return {**found, "status": "send_failed"}
             conn.execute("UPDATE newsletters SET chat_message_id = ? WHERE day = ?",
                          (message_id, key))
+            conn.execute("INSERT OR REPLACE INTO hub_state VALUES (?, ?)",
+                         (ATTENTION, json.dumps(dict(brief.attention(conn, config, now)))))
         finally:
             conn.close()
     return {**found, "status": "sent", "sent": True, "text": rich, "sent_at": str(now),
