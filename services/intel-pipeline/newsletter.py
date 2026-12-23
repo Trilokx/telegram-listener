@@ -8,6 +8,7 @@ is sent. Each edition is sent once and covers what is new since the previous.
 from __future__ import annotations
 
 import json
+import re
 import logging
 from datetime import datetime, timedelta
 
@@ -101,13 +102,19 @@ def candidates(conn, config: dict, now: datetime) -> dict[int, dict]:
     since = _period_start(conn, now)
     mutes = stories.muted(conn, now)
     opinion = brief.opinion_sources(config)
+    followed = stories.followed_sources(config)
     found: dict[int, dict] = {}
     per_domain: dict[str | None, int] = {}
     per_source: dict[str, int] = {}
     for story in stories.load(conn, config, since, until=now):
         # Views are never a fact, nor a second source for one.
-        story = stories.without_sources(story, opinion)
-        if (story is None or story["low_priority"] or not story["llm_allowed"]
+        # Nor is anything taken or linked from a source that is no longer followed.
+        story = stories.without_sources(story, opinion | {
+            m["source_id"] for m in story["messages"] if m["source_id"] not in followed})
+        # A channel that was just joined brings old messages; those are not news.
+        if (story is None or story["last_seen"] < since
+                or story["first_seen"] < now - timedelta(hours=36)
+                or story["low_priority"] or not story["llm_allowed"]
                 or not story["links"] or stories.is_muted(story, mutes)
                 or all(m["source_id"] == "src:polymarket" for m in story["messages"])):
             continue
@@ -118,14 +125,22 @@ def candidates(conn, config: dict, now: datetime) -> dict[int, dict]:
             continue
         per_domain[domain] = per_domain.get(domain, 0) + 1
         per_source[first] = per_source.get(first, 0) + 1
+        names = {stories.public_link(m["link"], config): m["source"]
+                 for m in story["messages"] if m["link"]}
+        # A chat link inside a message may lead anywhere; only our own messages count.
+        links = [stories.public_link(link, config) for link in story["links"]]
+        links = [link for link in links
+                 if link in names or not link.startswith("https://t.me/")]
+        if not links:
+            continue
         text = textmatch.strip_residue(story["messages"][0]["text"])[:hub["newsletter"]["story_chars"]]
         if len(story["messages"]) > 1:
             text += "\nLATER: " + story["messages"][-1]["text"][:300]
         found[story["id"]] = {
-            "id": story["id"], "domain": domain, "text": text, "links": sorted(story["links"], key=brief.is_pointer)[:4],
+            "id": story["id"], "domain": domain, "text": text, "links": sorted(links, key=brief.is_pointer)[:4],
             "name": story["sources"][0], "sources": story["sources"][:5],
             # A link to a message is named after the channel that posted it.
-            "names": {m["link"]: m["source"] for m in story["messages"] if m["link"]},
+            "names": names,
             "origins": story["origins"], "official": story["official"],
         }
     for item in letters(conn, config, now):
@@ -225,6 +240,8 @@ def validate(conn, config: dict, picks: dict, now: datetime) -> dict:
         seen.add(item["id"])
         used_text.append(item["text"])
         why = _sentence(point.get("why"), MAX_WHY)
+        if hub["brief"]["decimal_comma"]:
+            what, why = (re.sub(r"(\d)\.(\d+)%", r"\1,\2%", text) for text in (what, why))
         # One point at most is worth a closer look.
         look = "" if investigate else _sentence(point.get("uitzoeken"), MAX_WHY)
         look = look if brief.supported(look, item["text"]) else ""
@@ -238,18 +255,31 @@ def validate(conn, config: dict, picks: dict, now: datetime) -> dict:
 
     voices = {v["id"]: v for v in brief.voices(conn, config, now, hub["brief"]["voice_hours"])}
     everything = " ".join(v["text"] for v in voices.values())
+    neutral = re.compile("|".join(hub["brief"]["pronouns"]), re.IGNORECASE)
     mood = _sentence(picks.get("mood"), MAX_LINE)
-    if not voices or not brief.supported(mood, everything):
+    # A mood is only printed with the voices it rests on.
+    basis = picks.get("mood_voices")
+    basis = [voices[i] for i in basis if type(i) is int and i in voices] \
+        if isinstance(basis, list) else []
+    if not basis or neutral.search(mood) or not brief.supported(mood, everything):
         mood = ""
+    elif mood:
+        people = list(dict.fromkeys(v["person"] for v in basis))
+        channels = len({v["person"] for v in voices.values()})
+        mood += (f" ({hub['labels']['based_on']}: {', '.join(people)}; {len(basis)} "
+                 f"{hub['labels']['messages']}, {len(people)}/{channels} "
+                 f"{hub['labels']['channels']})")
     insights = []
     raw = picks.get("insights")
     for insight in raw if isinstance(raw, list) else []:
         voice = voices.get(insight.get("voice_id")) if isinstance(insight, dict) else None
         text = _sentence(insight.get("text"), MAX_LINE) if voice else ""
-        if text and brief.supported(text, voice["text"]) and len(insights) < 2:
+        if text and not neutral.search(text) and brief.supported(text, voice["text"]) and len(insights) < 2:
             insights.append({"person": f"{voice['person']} ({voice['date']})", "text": text, "url": voice["link"]})
 
     summary = _sentence(picks.get("summary"), MAX_SUMMARY)
+    if hub["brief"]["decimal_comma"]:
+        summary = re.sub(r"(\d)\.(\d+)%", r"\1,\2%", summary)
     if not accepted or not brief.supported(summary, " ".join(used_text)):
         summary = ""
     return {"summary": summary, "points": accepted, "mood": mood, "insights": insights}

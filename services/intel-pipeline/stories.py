@@ -59,6 +59,37 @@ def now_excluded(config: dict) -> set[str]:
     }
 
 
+def links_of(messages: list[dict]) -> list[str]:
+    """Every page and message a story can point to, in the order told."""
+    links: list[str] = []
+    for message in messages:
+        for link in [*textmatch.external_links(message["text"]), message["link"]]:
+            if link and link not in links:
+                links.append(link)
+    return links
+
+
+def followed_sources(config: dict) -> set[str]:
+    """Sources that are configured now; older messages can come from others."""
+    return {
+        f"src:{item['key']}" for item in (config or {}).get("sources") or []
+    } | {
+        str(channel["channel_id"])
+        for group in ((config or {}).get("groups") or {}).values()
+        for channel in (group or {}).get("channels") or []
+    }
+
+
+def public_link(link: str | None, config: dict) -> str | None:
+    """A message link anyone can open, when the channel's ``username`` is configured."""
+    for group in ((config or {}).get("groups") or {}).values():
+        for channel in (group or {}).get("channels") or []:
+            private = f"https://t.me/c/{str(channel['channel_id'])[4:]}/"
+            if channel.get("username") and link and link.startswith(private):
+                return f"https://t.me/{channel['username']}/{link.removeprefix(private)}"
+    return link
+
+
 def without_sources(story: dict, excluded: set[str]) -> dict | None:
     """The story as told by the other sources, or None when there are none."""
     messages = [m for m in story["messages"] if m["source_id"] not in excluded]
@@ -68,6 +99,7 @@ def without_sources(story: dict, excluded: set[str]) -> dict | None:
         return None
     return {
         **story, "messages": messages, "headline": headline(messages[0]["text"]),
+        "links": links_of(messages),
         "sources": list(dict.fromkeys(m["source"] for m in messages)),
         "origins": textmatch.count_origins(messages[:40]) if len(messages) > 1 else 1,
         "first_seen": messages[0]["at"], "last_seen": messages[-1]["at"],
@@ -158,11 +190,7 @@ def load(conn, config: dict, since: datetime, until: datetime | None = None,
     single = single_sources(config)
     result = []
     for story_id, messages in grouped.items():
-        links: list[str] = []
-        for message in messages:
-            for link in [*textmatch.external_links(message["text"]), message["link"]]:
-                if link and link not in links:
-                    links.append(link)
+        links = links_of(messages)
         sources = list(dict.fromkeys(m["source"] for m in messages))
         origins = textmatch.count_origins(messages[:40]) if len(messages) > 1 else 1
         is_official = any(m["source_id"] in official for m in messages)

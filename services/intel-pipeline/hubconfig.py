@@ -16,6 +16,7 @@ DEFAULTS = {
         "summary": "In short",
         "message": "message",
         "footer": "No advice.",
+        "based_on": "based on", "messages": "messages",
         "previous_bulletin": "previous bulletin", "new_here": "new",
         "attention": "Attention in our channels",
         "channels": "channels",
@@ -40,6 +41,8 @@ DEFAULTS = {
         "voices_after": "markets",
         "voices_title": "Voices",
         "voice_hours": 72,
+        # A view or mood that assumes someone's gender is not printed.
+        "pronouns": [r"\bhe\b", r"\bshe\b", r"\bhis\b", r"\bher\b", r"\bhim\b"],
         "decimal_comma": False,
         "prices_url": None,
         "prices_page": None,

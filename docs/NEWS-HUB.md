@@ -27,6 +27,10 @@ Polymarket ────────┘
 - **Checks.** A point must name a candidate that was handed out; its numbers must
   stand in that source and its link comes from the database. `candidates_per_source`
   and `points_per_source` keep one channel from filling the bulletin.
+- **Fresh and followed.** A story older than 36 hours is not news, even when a
+  newly joined channel delivers it today. Nothing is taken or linked from a
+  source that is no longer configured. A channel's `username` turns its message
+  links into ones anyone can open.
 - **Views.** A group with `opinion: true` is never news and never an origin. Its
   messages of the last `brief.voice_hours` (72) are offered for the views block,
   with the date; a printed one is not offered again.

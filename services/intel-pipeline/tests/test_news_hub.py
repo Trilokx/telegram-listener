@@ -26,8 +26,10 @@ ROOT = Path(__file__).resolve().parents[3]
 NOW = datetime(2026, 3, 4, 12, 0)  # a Wednesday; 13:00 in Amsterdam
 OWNER = 4242
 
+# Messages in these tests come from followed channels.
+FOLLOWED = [{"channel_id": n, "name": f"name {n}"} for n in range(-1009, -999)]
 CONFIG = {
-    "groups": {"world": {"channels": []}},
+    "groups": {"world": {"channels": FOLLOWED}},
     "sources": [
         {"key": "office", "name": "Office", "url": "https://example.org/a.xml",
          "group": "world", "official": True, "interval_minutes": 5},
@@ -279,7 +281,7 @@ def test_a_bulletin_the_old_version_never_delivered_does_not_block(path):
     assert bulletin(path, outbox)["status"] == "sent" and len(outbox.sent) == 1
 
 
-OPINIONS = {**CONFIG, "groups": {"world": {"channels": []}, "voices": {
+OPINIONS = {**CONFIG, "groups": {"world": {"channels": FOLLOWED}, "voices": {
     "opinion": True, "channels": [{"channel_id": -1009, "name": "Sam"}]}}}
 VIEW = "I take profit sooner now, too many of my runs came back to where they started in 2 days"
 
@@ -757,3 +759,31 @@ def test_a_source_kept_out_of_now_neither_raises_nor_confirms(path):
     assert found[0]["origins"] == 3  # still counted for reading
     alerts.evaluate(conn, CONFIG, found, [], NOW)
     assert conn.execute("SELECT count(*) FROM alert_log WHERE decision = 'would_alert'").fetchone()[0] == 1
+
+
+def test_nothing_is_taken_from_a_source_no_longer_followed(path):
+    conn = duckdb.connect(path)
+    add(conn, "-555", BRIDGE)
+    add(conn, "-1001", BRIDGE_2, url="https://example.org/bridge")
+    processor.dedup_pending(conn)
+    pool = newsletter.candidates(conn, CONFIG, NOW)
+    assert [(item["sources"], item["links"]) for item in pool.values()] == [
+        (["name -1001"], ["https://example.org/bridge"])]
+
+
+def test_a_mood_needs_its_voices_and_a_view_assumes_no_gender(path):
+    conn = duckdb.connect(path)
+    add(conn, "-1009", "I take profit earlier now because the gains keep slipping away", group="voices",
+        url="https://example.org/view")
+    kept = newsletter.validate(conn, OPINIONS, {"mood": "Careful", "mood_voices": [1],
+                               "insights": [{"voice_id": 1, "text": "He takes profit sooner"}]}, NOW)
+    assert kept["mood"].startswith("Careful (based on:") and kept["insights"] == []
+    assert newsletter.validate(conn, OPINIONS, {"mood": "Careful"}, NOW)["mood"] == ""
+
+
+def test_old_messages_of_a_new_channel_are_not_news(path):
+    conn = duckdb.connect(path)
+    add(conn, "-1001", BRIDGE, minutes_ago=5 * 24 * 60, url="https://example.org/bridge")
+    processor.dedup_pending(conn)
+    conn.execute("UPDATE stories SET last_seen = ?", (NOW,))
+    assert newsletter.candidates(conn, CONFIG, NOW) == {}

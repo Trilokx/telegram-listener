@@ -51,7 +51,11 @@ reader's countries, not only war: when the candidates hold it, World covers diff
 subjects, with at most one point about war or a military incident. Prefer a full article
 of a news organisation over a one-line wire message. Fewer points are better than weak ones; leave a
 domain empty when nothing is new. Skip rumour, promotion, price chatter and anything
-in ALREADY REPORTED unless something really changed. Prefer several independent
+in ALREADY REPORTED unless something really changed. News with broad consequences for
+markets (central banks, rating changes and results of very large companies, regulation,
+large disruptions) ranks above product launches and consumer items. Never refer to an
+earlier story, report or document without saying in a few words what it is; otherwise
+leave the reference out, also in "mood" and "insights". Prefer several independent
 origins and official sources. A candidate from a long piece: take the one concrete
 point, or skip it. At most {work_points} point about work and running a business,
 marked "work": true. {work_focus}
@@ -62,11 +66,14 @@ candidate, "domain" one of the domain keys.
 VOICES are opinions of people who trade, never facts. The reader does not want buy
 signals: he wants to know how the market feels and how experienced people think.
 "mood": one line on the state of the market as these voices describe it, or empty.
-Messages may be a few days old; prefer the newest. The mood says how they feel and act,
-not what happened in the news. Explain a coin, theme or term of
+"mood_voices": the voice_id of every message the mood rests on; say in the mood that
+it is what these voices say, not the whole market. Messages may be a few days old; prefer the newest. The mood says how they feel and act,
+not what happened in the news: mention no announcement, report or news event in it. Explain a coin, theme or term of
 their jargon in a few words.
-"insights": at most two, from two different people when possible, each a line of thought of one person in plain words, with the
-reasoning, not only bullish or bearish; never guess a person's gender; show it when they disagree. Someone saying what
+"insights": at most two (the name is printed before the text, so do not start with it),
+from two different people when possible, each a line of thought of one person in plain words, with the
+reasoning, not only bullish or bearish. Call a person by the name given or as "this
+person"; never "he" or "she" or their equivalents in the output language; show it when they disagree. Someone saying what
 they do differently, what goes wrong for them or what they see in their own positions is
 such a line of thought. "voice_id" is the id of that message. Skip bare calls, contract addresses, targets without reasoning,
 profit screenshots, adverts and referral links. State nobody's experience or results.
@@ -89,7 +96,7 @@ look, without adding facts of your own; leave it empty otherwise."""
 _TEXT = {"type": "string"}
 SCHEMA = {
     "type": "object",
-    "required": ["summary", "points", "mood", "insights", "passed_over"],
+    "required": ["summary", "points", "mood", "mood_voices", "insights", "passed_over"],
     "properties": {
         "summary": _TEXT,
         "mood": _TEXT,
@@ -101,6 +108,7 @@ SCHEMA = {
                            "belang": {"type": "string", "enum": ["hoog", "normaal"]},
                            "uitzoeken": _TEXT},
         }},
+        "mood_voices": {"type": "array", "items": {"type": "integer"}},
         "passed_over": {"type": "array", "items": {
             "type": "object", "required": ["story_id", "reason"],
             "properties": {"story_id": {"type": "integer"}, "reason": _TEXT}}},

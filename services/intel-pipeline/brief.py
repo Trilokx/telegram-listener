@@ -92,7 +92,7 @@ def voices(conn, config: dict, now: datetime, hours: int) -> list[dict]:
     found = []
     for source_id, name, message_hash, url, text, published in rows:
         words = textmatch.URL_RE.sub("", text or "").strip()
-        link = stories.message_link(source_id, message_hash, url)
+        link = stories.public_link(stories.message_link(source_id, message_hash, url), config)
         # An insight that was already printed is not offered again.
         if (len(words) < 40 or not link or f'"{link}"' in used
                 or not processor._channel_allows_llm(config, source_id, "")):
@@ -118,7 +118,10 @@ def attention(conn, config: dict, now: datetime, hours: int = 24, top: int = 4) 
         (now - timedelta(hours=hours), now),
     ).fetchall()
     seen: dict[str, list[dict]] = {}
+    followed = stories.followed_sources(config)
     for source_id, text in rows:
+        if source_id not in followed:
+            continue
         for symbol in set(_SYMBOL_RE.findall(text or "")) - set(aliases):
             seen.setdefault(symbol, []).append({"source_id": source_id, "text": text or ""})
     counted = []
