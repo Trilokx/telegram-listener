@@ -191,12 +191,13 @@ def insider_buys(spec: dict, state: dict, now: datetime, fetch) -> dict:
             signals.append(signal(
                 "cluster", f"{filing['symbol']}:{len(buyers)}",
                 {**data, "buyers": len(buyers), "amount": money(total)}, entry["url"],
-                happened, asset=filing["symbol"], score=4, public_at=entry["at"],
+                happened, asset=filing["symbol"], public_at=entry["at"],
+                score=4 if total >= spec.get("large_buy", 500_000) else 2,
             ))
         elif filing["value"] >= spec.get("large_buy", 500_000):
             signals.append(signal(
                 "insider", entry["number"], data, entry["url"], happened,
-                asset=filing["symbol"], score=2, public_at=entry["at"],
+                asset=filing["symbol"], score=3, public_at=entry["at"],
             ))
     state["buys"] = book
     return {"signals": signals}

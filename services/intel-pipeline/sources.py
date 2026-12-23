@@ -100,6 +100,9 @@ def configured(config: dict) -> list[dict]:
             "timeout": float(item.get("timeout_seconds", 15)),
             "enabled": item.get("enabled", True) is not False,
             "official": bool(item.get("official")),
+            # "host": the publisher refuses the container, so the editor command
+            # on the host fetches it and hands the bytes in.
+            "fetch": item.get("fetch"),
             "quiet_hours": float(item.get("quiet_after_hours", 72)),
             # Polymarket only: when given, other subjects get low priority.
             "priority_tags": [str(t).lower() for t in item.get("priority_tags") or []],
@@ -329,6 +332,12 @@ def fetch_polymarket(client: httpx.Client, events: int = 500) -> list[dict]:
     return rows
 
 
+def parse(source: dict, body: bytes) -> list[dict]:
+    """Items of a feed; raises when it is not one."""
+    return parse_feed(body, techmeme=source["kind"] == "techmeme",
+                      full=source["kind"] == "newsletter")
+
+
 def fetch(source: dict) -> list[dict]:
     """Fetch one source; raises on failure. No database access."""
     with httpx.Client(timeout=source["timeout"], headers={"User-Agent": USER_AGENT}) as client:
@@ -340,8 +349,7 @@ def fetch(source: dict) -> list[dict]:
         url = source["url"] or (TECHMEME_URL if kind == "techmeme" else None)
         if not url:
             raise ValueError("source has no url")
-        return parse_feed(fetch_bytes(client, url), techmeme=kind == "techmeme",
-                          full=kind == "newsletter")
+        return parse(source, fetch_bytes(client, url))
 
 
 def _insert(conn, source: dict, guid: str, text: str, url: str | None, at: datetime | None,
@@ -449,7 +457,8 @@ def collect(conn_factory, config: dict, now: datetime | None = None, force: bool
             sync(conn, config)
             due = [
                 s for s in active(conn, config)
-                if force or s["next_due"] is None or s["next_due"] <= now
+                if s.get("fetch") != "host"
+                and (force or s["next_due"] is None or s["next_due"] <= now)
             ]
         finally:
             conn.close()
@@ -488,6 +497,32 @@ def collect(conn_factory, config: dict, now: datetime | None = None, force: bool
         finally:
             conn.close()
     return report
+
+
+def host_feeds(conn, config: dict) -> list[dict]:
+    """Enabled feeds that have to be fetched from the host."""
+    sync(conn, config)
+    return [{"key": s["key"], "url": s["url"], "timeout": s["timeout"]}
+            for s in active(conn, config)
+            if s.get("fetch") == "host" and s["kind"] in ("rss", "newsletter") and s["url"]]
+
+
+def ingest_feed(conn, config: dict, key: str, body: bytes, now: datetime | None = None) -> dict:
+    """Store a feed fetched on the host; raises ``KeyError`` for any other source."""
+    now = now or hubconfig.utcnow()
+    if key not in {s["key"] for s in host_feeds(conn, config)}:
+        raise KeyError(key)
+    source = next(s for s in active(conn, config) if s["id"] == f"src:{key}")
+    items, stored, error = [], 0, None
+    try:
+        items = parse(source, body)
+        stored = store(conn, config, source, items, now)
+    except ValueError as exc:
+        error = str(exc)[:120]
+    except ET.ParseError:
+        error = "not a feed"
+    _record(conn, source, now, error=error, count=len(items))
+    return {"fetched": len(items), "stored": stored, "error": error}
 
 
 def health(conn, config: dict, now: datetime | None = None) -> dict:

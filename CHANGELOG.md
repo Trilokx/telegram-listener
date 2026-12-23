@@ -11,19 +11,20 @@ versioning.
 - RSS/Atom, Hacker News, Techmeme and Polymarket sources next to Telegram, each
   with its own interval, time-out, back-off and last success.
 - Stories grouped locally, without a model; independent origins are counted.
-- One silent message per story in a forum topic of a private group, edited on
-  updates; a daily newsletter chosen by the Claude CLI on the host, with a rules
-  fallback.
-- "Now" rules in shadow only: logged, never sent.
-- Bot controls for one configured user; read APIs and MCP tools.
+- One newsletter a day in the owner's private chat, chosen by the Claude CLI on
+  the host and sent by one command that also keeps a JSON and text copy. Nothing
+  is sent when the editor fails.
+- "Now" rules, sent to the same chat only with `hub.now.send: true`.
+- A read-only search command and read APIs; MCP tools.
+- `fetch: host` for feeds that refuse the container.
 - `kind: newsletter` sources: stored in full, offered only to the editor, never
   posted and never counted as an origin. At most one point about work.
 - Opt-in signals (`hub.alpha`): filings, insider purchases, transaction reports,
   hacks, supply changes, listings, positions, large prediction-market trades,
-  agenda and results; offered quietly in their own topic with a daily cap, and
-  measured against a benchmark after 1 hour, 24 hours and 7 days.
+  agenda and results; stored, measured against a benchmark after 1 hour,
+  24 hours and 7 days, and listed in the newsletter only when they matter.
 - Routine "bug fixes" releases, look-back press releases and markets about post
-  counts are not published; channel footers are stripped from headlines.
+  counts are low priority; channel footers are stripped from headlines.
 - Wider "Now" word list, and a lower channel bar for grave headlines.
 - New dependency: pypdf, to read transaction reports.
 

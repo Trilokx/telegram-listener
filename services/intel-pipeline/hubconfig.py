@@ -5,68 +5,31 @@ from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-# Topics that exist besides the configured story topics: "now" stays in shadow and
-# "newsletter" holds the daily selection.
-FIXED_TOPICS = ("now", "newsletter", "alpha")
-
 DEFAULTS = {
     "enabled": False,
     "timezone": "Europe/Amsterdam",
-    "fixed_topic_names": {"now": "Now", "newsletter": "Newsletter", "alpha": "Alpha"},
     "labels": {
-        "useful": "Useful",
-        "noise": "Noise",
-        "mute": "Mute 7 days",
-        "investigate": "Investigate",
-        "origin": "origin",
-        "origins": "independent origins",
         "newsletter": "Newsletter",
-        "radar": "Radar",
-        "sources_broken": "Not working",
-        "sources_quiet": "Unusually quiet",
-        "rules_version": "Short version made by rules (no editor available).",
-        "no_news": "No stories since the previous newsletter.",
-        "recorded": "Recorded",
-        "added": "Added",
-        "add": "Add",
-        "cancel": "Cancel",
-        "cancelled": "Cancelled",
-        "on": "on",
-        "off": "off",
-        "sources": "Sources (tap to switch; switching off only stops reading)",
-        "unknown_source": "Forward a channel post, or send a t.me link or an RSS/Atom link.",
-        "not_joined": "I can only read channels this account has already joined.",
-        "bad_link": "That link could not be read as a feed.",
+        "now": "Now",
+        "investigate": "Investigate",
         "alpha": "Alpha",
         "today": "Today",
         "forecast": "forecast",
         "previous": "previous",
-        "happened": "happened",
-        "seen": "seen",
-        "weekly": "Signals so far, per kind",
-        "too_few": "too few to conclude",
-        "better": "better than the benchmark",
-        "worse": "not better than the benchmark",
     },
-    # Story topics, in display order. A story goes to the topic its message groups
-    # map to, else to the one whose keywords it mentions, else to the first one.
-    # "min_origins" independent origins (or an official source) earn a message.
+    # Story topics. A story gets the topic its message groups map to, else the one
+    # whose keywords it mentions, else the first one; the editor and agents see it.
     "topics": {
-        "world": {"name": "World", "min_origins": 2, "daily_cap": 15,
-                  "keywords": ["election", "government", "minister", "military", "court"]},
-        "tech": {"name": "Tech", "min_origins": 2, "daily_cap": 10,
-                 "keywords": ["software", "chip", "model", "security", "release"]},
-        "radar": {"name": "Radar", "min_origins": 2, "daily_cap": 5, "keywords": []},
+        "world": {"name": "World", "keywords": ["election", "government", "minister", "military", "court"]},
+        "tech": {"name": "Tech", "keywords": ["software", "chip", "model", "security", "release"]},
+        "radar": {"name": "Radar", "keywords": []},
     },
     # Message group to topic; a group named like a topic maps to it by itself.
     "group_topics": {},
     "newsletter": {
-        "workday": "07:15",
-        "free_day": "09:00",
         "extra_free_days": [],
         "points": 5,
         "candidates": 60,
-        "editor_lead_minutes": 45,
         # Newsletters offered to the editor, and how much of each.
         "letters": 15,
         "letters_per_source": 2,
@@ -78,6 +41,8 @@ DEFAULTS = {
         "work_focus": "",
     },
     "now": {
+        # Off: verdicts are only logged.
+        "send": False,
         "daily_cap": 3,
         "quiet_from": "22:30",
         "quiet_to": "07:00",
@@ -142,13 +107,12 @@ DEFAULTS = {
 # see docs/NEWS-HUB.md. Each template pair is (what happened, why it stands out).
 DEFAULTS["alpha"] = {
     "enabled": False,
-    "daily_cap": 8,
-    "kind_cap": 3,
     "max_age_hours": 24,
     # Signals that were public for longer than this when first seen are only stored.
     "backlog_hours": 48,
     "brief_lines": 3,
-    "weekly_day": 0,
+    # Signals below this strength are not named in the newsletter (hard ones are).
+    "brief_min_score": 2.5,
     "sources": {},
     # Jumps on the prediction markets that the sources block already follows.
     "jumps": {"enabled": False, "min_change": 0.10, "min_volume": 100_000},
@@ -202,7 +166,7 @@ def settings(config: dict | None) -> dict:
     # A configured topic list replaces the example one instead of adding to it.
     if raw.get("topics"):
         result["topics"] = {
-            key: {"name": key.title(), "min_origins": 2, "daily_cap": 15, "keywords": [],
+            key: {"name": key.title(), "keywords": [],
                   **(value or {})}
             for key, value in raw["topics"].items()
         }

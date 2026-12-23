@@ -90,12 +90,11 @@ def validate_runtime_env(environ: dict | None = None) -> None:
 
     bot_token = str(env.get("TELEGRAM_BOT_TOKEN", "")).strip()
     chat_id = str(env.get("TELEGRAM_BRIEFING_CHAT_ID", "")).strip()
-    hub_chat = str(env.get("TELEGRAM_HUB_CHAT_ID", "")).strip()
     owner = str(env.get("TELEGRAM_OWNER_ID", "")).strip()
     if owner and not owner.isdigit():
         errors.append("TELEGRAM_OWNER_ID must be a numeric user id")
-    if bot_token and (hub_chat or owner):
-        pass  # news hub: the daily briefing chat is not used
+    if bot_token and owner:
+        pass  # news hub: everything goes to the owner's private chat
     elif bool(bot_token) != bool(chat_id):
         errors.append(
             "TELEGRAM_BOT_TOKEN and TELEGRAM_BRIEFING_CHAT_ID must be configured together"

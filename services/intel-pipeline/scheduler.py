@@ -17,6 +17,9 @@ Endpoints:
   GET  /briefing/{group}       authenticated briefing preview
   POST /run/{step}             authenticated manual trigger (ingest|classify|
                                morning|evening|alert|cleanup)
+  GET  /hub/...                authenticated reading of the news hub
+  GET  /newsletter/current     authenticated: today's newsletter so far
+  POST /newsletter/send        authenticated: send today's selection once
 
 Schedules (overridable via env):
     INTEL_POLL_MINUTES       =  5   # pull new messages from gateway
@@ -27,6 +30,7 @@ Schedules (overridable via env):
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import logging
 import os
@@ -42,7 +46,6 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 import alpha
-import bot
 import briefing
 import durable
 import hub
@@ -416,7 +419,7 @@ def briefing_for(group: str, hours: int = 2):
 @app.post("/run/{step}", dependencies=[Depends(require_auth)])
 def run_step(step: str):
     """Trigger a step manually: ingest | classify | morning | evening | alert | cleanup,
-    or with the hub enabled: collect | process | signals | newsletter | setup-topics."""
+    or with the hub enabled: collect | process | signals."""
     if step in {"morning", "evening", "alert"} and hub.enabled():
         raise HTTPException(status_code=409, detail="replaced by the news hub")
     match step:
@@ -426,15 +429,6 @@ def run_step(step: str):
             return {"step": step, **hub.process()}
         case "signals":
             return {"step": step, **hub.signals()}
-        case "newsletter":
-            return {"step": step, "mode": hub.send_newsletter()}
-        case "setup-topics":
-            settings = hub.bot_settings()
-            chat_id = os.getenv("TELEGRAM_HUB_CHAT_ID", "").strip()
-            if not settings or not chat_id:
-                raise HTTPException(409, "bot token, owner id and group id are required")
-            return {"step": step, "topics": bot.setup_topics(
-                briefing.get_db, ingest.load_config(), bot.BotApi(settings[0]), chat_id)}
         case "ingest":
             n = ingest.run_ingest()
             return {"step": step, "stored": n}
@@ -463,8 +457,11 @@ def run_step(step: str):
 
 class EditorResult(BaseModel):
     day: str
-    variant: str
     points: list
+
+
+class FeedBody(BaseModel):
+    content: str  # base64 of the feed as the publisher sent it
 
 
 def _read(query):
@@ -488,34 +485,71 @@ def hub_stories(since_hours: int = 24, topic: str | None = None, q: str | None =
     return {"count": len(found), "stories": found}
 
 
+def _utc(value: datetime) -> datetime:
+    """Stored times are naive UTC; a value without offset is taken as UTC."""
+    return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
+
+
 @app.get("/hub/messages", dependencies=[Depends(require_auth)])
 def hub_messages(since_hours: int = 24, q: str | None = None, source: str | None = None,
-                 limit: int = 100):
-    """Every stored message, whether or not it was selected for anything."""
+                 limit: int = 100, since: datetime | None = None,
+                 until: datetime | None = None):
+    """Every stored message, whether or not it was selected for anything.
+
+    ``q``: every word has to occur. ``since``/``until`` replace ``since_hours``.
+    """
     def query(conn, config):
         hidden, params = processor.digest_filter_sql(processor.digest_exclusions(config))
         sql = f"""SELECT m.id, m.source_id, m.source_name, m.group_name, m.raw_text, m.url,
-                         COALESCE(m.published_at, m.received_at)::VARCHAR
+                         COALESCE(m.published_at, m.received_at)::VARCHAR, m.message_hash
                   FROM messages m WHERE COALESCE(m.published_at, m.received_at) > ?{hidden}"""
-        params = [hubconfig.utcnow() - timedelta(hours=max(1, min(since_hours, 24 * 365))),
-                  *params]
-        if q:
+        start = _utc(since) if since else hubconfig.utcnow() - timedelta(
+            hours=max(1, min(since_hours, 24 * 365)))
+        params = [start, *params]
+        if until:
+            sql += " AND COALESCE(m.published_at, m.received_at) <= ?"
+            params.append(_utc(until))
+        for word in (q or "").split():
             sql += " AND contains(lower(m.raw_text), lower(?))"
-            params.append(q)
+            params.append(word)
         if source:
             sql += " AND (m.source_id = ? OR lower(m.source_name) = lower(?))"
             params += [source, source]
         sql += " ORDER BY COALESCE(m.published_at, m.received_at) DESC LIMIT ?"
         params.append(max(1, min(limit, 500)))
         rows = _rows(conn, sql, params, ("id", "source_id", "source_name", "group_name",
-                                         "text", "url", "published_at"))
+                                         "text", "url", "published_at", "message_hash"))
         for row in rows:  # newsletters are stored in full
             row["text"] = (row["text"] or "")[:sources.MAX_TEXT]
+            row["url"] = story_view.message_link(
+                row["source_id"], row.pop("message_hash"), row["url"])
         # Agents are models: llm_enabled: false sources stay out.
         return [row for row in rows if processor._channel_allows_llm(
             config, row["source_id"], row["group_name"] or "")]
     found = _read(query)
     return {"count": len(found), "messages": found}
+
+
+@app.get("/hub/host-feeds", dependencies=[Depends(require_auth)])
+def hub_host_feeds():
+    """Feeds the host command fetches, because the publisher refuses the container."""
+    with storage.LOCK:
+        return {"feeds": _read(sources.host_feeds)}
+
+
+@app.post("/hub/feeds/{key}", dependencies=[Depends(require_auth)])
+def hub_feed(key: str, payload: FeedBody):
+    try:
+        body = base64.b64decode(payload.content, validate=True)
+    except ValueError:
+        raise HTTPException(422, "content is not base64")
+    if len(body) > sources.MAX_BYTES:
+        raise HTTPException(413, "feed too large")
+    with storage.LOCK:
+        try:
+            return _read(lambda conn, config: sources.ingest_feed(conn, config, key, body))
+        except KeyError:
+            raise HTTPException(404, "not a host feed")
 
 
 @app.get("/hub/sources", dependencies=[Depends(require_auth)])
@@ -535,8 +569,8 @@ def hub_newsletter():
     def query(conn, _config):
         sent = _rows(conn, "SELECT day, mode, body, sent_at::VARCHAR FROM newsletters "
                      "ORDER BY day DESC LIMIT 1", [], ("day", "mode", "body", "sent_at"))
-        picks = _rows(conn, "SELECT day, variant, points FROM editor_picks ORDER BY day DESC, "
-                      "variant LIMIT 2", [], ("day", "variant", "points"))
+        picks = _rows(conn, "SELECT day, points FROM editor_picks WHERE variant = ? "
+                      "ORDER BY day DESC LIMIT 1", [newsletter.VARIANT], ("day", "points"))
         return {"newsletter": sent[0] if sent else None, "selections": picks}
     return _read(query)
 
@@ -560,6 +594,16 @@ def hub_signals(since_hours: int = 48):
     })
 
 
+@app.get("/newsletter/current", dependencies=[Depends(require_auth)])
+def newsletter_current():
+    return _read(newsletter.current)
+
+
+@app.post("/newsletter/send", dependencies=[Depends(require_auth)])
+def newsletter_send():
+    return hub.send_newsletter()
+
+
 @app.get("/newsletter/editor-job", dependencies=[Depends(require_auth)])
 def editor_job():
     return {"job": _read(newsletter.editor_job)}
@@ -570,7 +614,7 @@ def editor_result(payload: EditorResult):
     with storage.LOCK:
         try:
             kept = _read(lambda conn, config: newsletter.accept(
-                conn, config, payload.day, payload.variant, payload.points))
+                conn, config, payload.day, payload.points))
         except ValueError as exc:
             raise HTTPException(422, str(exc))
     return {"kept": kept}
@@ -622,19 +666,19 @@ def start_scheduler():
 
 
 def _start_hub_jobs(sched):
-    """The hub replaces the scoring, briefing and alert jobs: nothing here can ping."""
+    """The hub replaces the scoring, briefing and alert jobs.
+
+    The newsletter is sent by the daily editor command, not on a schedule.
+    """
     sched.add_job(_safe(hub.collect, "collect"), trigger="interval", minutes=1, id="collect")
     sched.add_job(_safe(hub.process, "process"), trigger="interval", minutes=2, id="process")
     sched.add_job(_safe(hub.signals, "signals"), trigger="interval", minutes=2, id="signals")
-    sched.add_job(_safe(hub.send_newsletter, "newsletter"),
-                  trigger="interval", minutes=1, id="newsletter")
     if processor.llm_enabled():
         sched.add_job(_safe(_run_classify, "classify"), trigger="cron",
                       hour=",".join(str(hour) for hour in SCORE_HOURS), minute=0, id="classify")
     cleanup_hour = int(retention.load_retention_config().get("cleanup_hour_utc", 3))
     sched.add_job(_safe(retention.run_cleanup, "cleanup"),
                   trigger="cron", hour=cleanup_hour, minute=15, id="cleanup")
-    hub.start_bot()
     sched.start()
     log.info("news hub started: poll=%dm cleanup=%02d:15 UTC", POLL_MIN, cleanup_hour)
     return sched

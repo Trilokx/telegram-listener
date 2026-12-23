@@ -1,7 +1,8 @@
-"""Signals: collect, offer them quietly, and measure afterwards whether they mattered.
+"""Signals: collect, store silently, and measure afterwards whether they mattered.
 
-No model is involved. A signal is offered once with what, when it happened and was
-seen, why it stands out, its source and how certain it is. For signals with a
+No model is involved. A signal is stored once with what, when it happened and was
+seen, why it stands out, its source and how certain it is. Only the strongest are
+named in the newsletter. For signals with a
 price the pipeline stores the price when seen and 1 hour, 24 hours and 7 days
 later, next to a plain benchmark.
 """
@@ -236,86 +237,33 @@ def rank(item: dict) -> tuple:
     return (item["hard"], item["score"], item["certainty"] == "official", item["seen_at"])
 
 
-def render(item: dict, hub: dict) -> str:
-    labels = hub["labels"]
-    what, why = wording(item, hub)
-    seen = hubconfig.to_local(item["seen_at"], hub)
-    times = f"{labels['seen']} {seen:%d-%m %H:%M}"
-    if item["happened_at"]:
-        at = item["happened_at"]
-        # Sources that only give a day must not suggest a clock time.
-        dated = at.hour == at.minute == at.second == 0
-        shown = f"{at:%d-%m}" if dated else f"{hubconfig.to_local(at, hub):%d-%m %H:%M}"
-        times = f"{labels['happened']} {shown} · {times}"
-    lines = [what, why, "", times,
-             f"{item['source']} · {hub['alpha']['texts']['words'][item['certainty']]}"]
-    if item["url"]:
-        lines.append(item["url"])
-    return "\n".join(lines)[:4000]
-
-
-def _pick(found: list[dict], room: int, per_kind: int, used: dict[str, int]) -> list[dict]:
+def _pick(found: list[dict], room: int) -> list[dict]:
+    """The strongest signals, one per kind."""
     # A cluster already tells about the single purchases in that stock.
     clustered = {i["asset"] for i in found if i["kind"] == "cluster"}
     found = [i for i in found if i["kind"] != "insider" or i["asset"] not in clustered]
-    chosen = []
+    chosen: dict[str, dict] = {}
     for item in sorted(found, key=rank, reverse=True):
-        if len(chosen) >= room:
-            break
-        if used.get(item["kind"], 0) >= per_kind:
-            continue
-        used[item["kind"]] = used.get(item["kind"], 0) + 1
-        chosen.append(item)
-    return chosen
-
-
-def publish(conn_factory, config: dict, delivery, now: datetime | None = None) -> int:
-    """Post the strongest new signals, silently and within the daily cap."""
-    now = now or hubconfig.utcnow()
-    hub = hubconfig.settings(config)
-    spec = hub["alpha"]
-    if not spec["enabled"]:
-        return 0
-    with storage.LOCK:
-        conn = conn_factory()
-        try:
-            today = _load(conn, "posted_at >= ?", (hubconfig.day_start(now, hub),))
-            found = _load(conn, "posted_at IS NULL AND NOT backlog AND seen_at > ?",
-                          (now - timedelta(hours=spec["max_age_hours"]),))
-        finally:
-            conn.close()
-    used: dict[str, int] = {}
-    for item in today:
-        used[item["kind"]] = used.get(item["kind"], 0) + 1
-    posted = 0
-    for item in _pick(found, spec["daily_cap"] - len(today), spec["kind_cap"], used):
-        if delivery.send("alpha", render(item, hub), []) is None:
-            continue
-        posted += 1
-        with storage.LOCK:
-            conn = conn_factory()
-            try:
-                conn.execute("UPDATE alpha_signals SET posted_at = ? WHERE id = ?",
-                             (now, item["id"]))
-            finally:
-                conn.close()
-    return posted
+        if len(chosen) < room:
+            chosen.setdefault(item["kind"], item)
+    return list(chosen.values())
 
 
 def judge_hard(conn, config: dict, now: datetime | None = None) -> None:
-    """Hard cases are offered to the "Now" rules, which stay in shadow."""
+    """Hard cases are offered to the "Now" rules."""
     now = now or hubconfig.utcnow()
     hub = hubconfig.settings(config)
     for item in _load(conn, "hard AND NOT backlog AND seen_at > ?", (now - timedelta(hours=1),)):
         what, why = wording(item, hub)
-        alerts._decide(conn, hub, -1, "d", f"hard signal: {item['kind']}", what,
+        headline = f"{what} {item['url']}" if item["url"] else what
+        alerts._decide(conn, hub, -1, "d", f"hard signal: {item['kind']}", headline,
                        f"{what} {why}", now)
 
 
 # ─── Morning brief ─────────────────────────────────────────────────────────
 
 def brief(conn, config: dict, since: datetime, now: datetime) -> list[str]:
-    """Today's agenda, at most a few signals and, weekly, how they have done."""
+    """Today's agenda and at most a few signals that matter."""
     hub = hubconfig.settings(config)
     if not hub["alpha"]["enabled"]:
         return []
@@ -333,19 +281,15 @@ def brief(conn, config: dict, since: datetime, now: datetime) -> list[str]:
                      (("forecast", forecast), ("previous", previous)) if value]
             suffix = f" ({', '.join(extra)})" if extra else ""
             lines.append(f"{hubconfig.to_local(at, hub):%H:%M} {title}{suffix}")
-    found = _load(conn, "NOT backlog AND seen_at > ? AND seen_at <= ?", (since, now))
-    chosen = _pick(found, hub["alpha"]["brief_lines"], 1, {})
+    found = _load(conn, "NOT backlog AND seen_at > ? AND seen_at <= ? AND (hard OR score >= ?)",
+                  (since, now, hub["alpha"]["brief_min_score"]))
+    chosen = _pick(found, hub["alpha"]["brief_lines"])
     if chosen:
         lines += ["", f"{labels['alpha']}:"]
         for item in chosen:
             certainty = hub["alpha"]["texts"]["words"][item["certainty"]]
             link = f" {item['url']}" if item["url"] else ""
             lines.append(f"• {wording(item, hub)[0]} ({certainty}){link}")
-    if hubconfig.to_local(now, hub).weekday() == hub["alpha"]["weekly_day"]:
-        table = review(conn)
-        if table:
-            lines += ["", f"{labels['weekly']}:"]
-            lines += [review_line(row, labels) for row in table]
     return lines
 
 
@@ -434,14 +378,6 @@ def review(conn) -> list[dict]:
                 })
             result.append(entry)
     return result
-
-
-def review_line(row: dict, labels: dict) -> str:
-    head = f"{row['kind']} {row['horizon']}: n={row['count']}"
-    if "median" not in row:
-        return f"{head}, {labels['too_few']}"
-    verdict = labels["better"] if row["excess"] > 0 else labels["worse"]
-    return f"{head}, median {row['median']:+.2f}%, {row['excess']:+.2f}% {verdict}"
 
 
 def recent(conn, config: dict, hours: int = 48) -> list[dict]:

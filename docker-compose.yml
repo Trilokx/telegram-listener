@@ -105,8 +105,7 @@ services:
       # The paid model is off unless switched on; monthly ceiling in US dollars.
       INTEL_LLM_ENABLED: ${INTEL_LLM_ENABLED:-false}
       LLM_MONTHLY_BUDGET_USD: ${LLM_MONTHLY_BUDGET_USD:-1.0}
-      # News hub (docs/NEWS-HUB.md): private group and the only user the bot obeys.
-      TELEGRAM_HUB_CHAT_ID: ${TELEGRAM_HUB_CHAT_ID:-}
+      # News hub (docs/NEWS-HUB.md): the newsletter goes to this user's private chat.
       TELEGRAM_OWNER_ID: ${TELEGRAM_OWNER_ID:-}
       # Contact address that some official sources require in the User-Agent.
       SEC_CONTACT_EMAIL: ${SEC_CONTACT_EMAIL:-}

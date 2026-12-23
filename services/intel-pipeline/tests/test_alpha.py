@@ -180,27 +180,7 @@ def test_a_failing_source_does_not_stop_the_others(path, monkeypatch):
     assert alpha.broken(conn, CONFIG) == [{"name": "broken", "error": "nope"}]
 
 
-def test_offer_is_capped_per_day_and_per_kind_and_silent_extras_stay_stored(path):
-    conn = duckdb.connect(path)
-    put(conn, *[hack(f"h{n}", n) for n in range(10)])
-    conn.close()
-
-    class Outbox:
-        sent = []
-
-        def send(self, topic, text, buttons):
-            self.sent.append((topic, text, buttons))
-            return len(self.sent)
-
-    outbox = Outbox()
-    assert alpha.publish(factory(path), CONFIG, outbox, NOW) == 3
-    assert alpha.publish(factory(path), CONFIG, outbox, NOW) == 0
-    topic, text, buttons = outbox.sent[0]
-    assert topic == "alpha" and buttons == [] and text.startswith("h9 lost $x in a hack")
-    assert "one source" in text and "seen 04-03 13:00" in text
-
-
-def test_morning_brief_shows_agenda_and_three_signals_or_nothing(path):
+def test_morning_brief_shows_agenda_and_only_signals_that_matter(path):
     conn = duckdb.connect(path)
     assert alpha.brief(conn, CONFIG, NOW - timedelta(days=1), NOW) == []
     alpha._store(conn, CONFIG, "cal", {"agenda": [{
@@ -210,8 +190,10 @@ def test_morning_brief_shows_agenda_and_three_signals_or_nothing(path):
         "auction", "x", {"term": "10-Year Note", "yield": "4%", "cover": "2"}, None, NOW))
     lines = alpha.brief(conn, CONFIG, NOW - timedelta(days=1), NOW)
     assert "14:30 USD CPI (forecast 3.6%, previous 3.7%)" in lines
-    assert sum(line.startswith("•") for line in lines) == 2  # one per kind
-    body, _ids, _mode = newsletter.compose(conn, CONFIG, NOW)
+    # One per kind, and a signal below the threshold stays in the database only.
+    assert [line for line in lines if line.startswith("•") and "one lost" in line]
+    assert sum(line.startswith("•") for line in lines) == 1
+    body = newsletter.compose(conn, CONFIG, [], NOW)
     assert "one lost $x in a hack" in body
 
 
