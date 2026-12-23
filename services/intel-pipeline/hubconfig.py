@@ -19,7 +19,7 @@ DEFAULTS = {
         "attention": "Attention in our channels",
         "channels": "channels",
         "volume": "24-hour volume by theme",
-        "million": "million",
+        
         "columns": ["Name", "Price", "24 hours"],
         "editions": {"ochtend": "Morning brief", "middag": "Midday brief", "avond": "Evening brief"},
         "days": ["Today", "Tomorrow"],
@@ -38,7 +38,7 @@ DEFAULTS = {
         # The block with views from ``opinion`` groups follows this domain.
         "voices_after": "markets",
         "voices_title": "Voices",
-        "voice_hours": 24,
+        "voice_hours": 72,
         "decimal_comma": False,
         "prices_url": None,
         "prices_page": None,
@@ -47,6 +47,8 @@ DEFAULTS = {
         "themes_url": None,
         "themes_page": None,
         "themes_name": "themes",
+        # Plain names for the themes of that source.
+        "theme_names": {},
         "market_move": 0.05,
         "market_volume": 50_000,
         "market_candidates": 6,
@@ -55,7 +57,7 @@ DEFAULTS = {
                          r"reach \$", r"hit \$", r"dip to", r"\bvs\.? "],
     },
     # What is coming: closures are entered by hand from the publisher's calendar.
-    "agenda": {"closures": [], "words": {}, "pages": {}},
+    "agenda": {"closures": [], "words": {}, "pages": {}, "only": {}},
     # Story topics. A story gets the topic its message groups map to, else the one
     # whose keywords it mentions, else the first one; the editor and agents see it.
     "topics": {
@@ -69,6 +71,9 @@ DEFAULTS = {
         "extra_free_days": [],
         "points": 8,
         "candidates_per_domain": 22,
+        "candidates_per_source": 6,
+        # At most this many news points that name the same source.
+        "points_per_source": 2,
         "story_chars": 500,
         # Newsletters offered to the editor, and how much of each.
         "letters": 15,

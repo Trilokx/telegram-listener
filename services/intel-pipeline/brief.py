@@ -13,7 +13,6 @@ from urllib.parse import urlsplit
 
 import httpx
 
-import alerts
 import alpha
 import hubconfig
 import processor
@@ -69,29 +68,45 @@ def source_name(url: str, fallback: str) -> str:
     return host
 
 
+def is_pointer(url: str) -> bool:
+    """A chat or social post, as opposed to a page with the article itself."""
+    host = (urlsplit(url or "").hostname or "").removeprefix("www.")
+    return host in ("t.me", "t.co", "x.com", "twitter.com")
+
+
 def voices(conn, config: dict, now: datetime, hours: int) -> list[dict]:
     """Messages of the opinion channels that could hold a line of thought."""
     ids = sorted(opinion_sources(config))
     if not ids:
         return []
     rows = conn.execute(
-        f"""SELECT source_id, source_name, message_hash, url, raw_text FROM messages
+        f"""SELECT source_id, source_name, message_hash, url, raw_text, published_at FROM messages
             WHERE source_id IN ({', '.join('?' * len(ids))})
               AND published_at > ? AND published_at <= ? ORDER BY published_at""",
         (*ids, now - timedelta(hours=hours), now),
     ).fetchall()
+    hub = hubconfig.settings(config)
+    used = " ".join(body or "" for body, in conn.execute(
+        "SELECT body FROM newsletters WHERE chat_message_id IS NOT NULL AND sent_at > ?",
+        (now - timedelta(hours=hours),)).fetchall())
     found = []
-    for source_id, name, message_hash, url, text in rows:
+    for source_id, name, message_hash, url, text, published in rows:
         words = textmatch.URL_RE.sub("", text or "").strip()
         link = stories.message_link(source_id, message_hash, url)
-        if len(words) < 40 or not link or not processor._channel_allows_llm(config, source_id, ""):
+        # An insight that was already printed is not offered again.
+        if (len(words) < 40 or not link or f'"{link}"' in used
+                or not processor._channel_allows_llm(config, source_id, "")):
             continue
-        found.append({"id": len(found) + 1, "person": name, "text": words[:700], "link": link})
+        day = hubconfig.to_local(published, hub)
+        found.append({"id": len(found) + 1, "person": name, "text": words[:700], "link": link,
+                      "date": f"{day.day} {hub['labels']['months'][day.month - 1]}"})
     return found[-60:]
 
 
 def attention(conn, config: dict, now: datetime, hours: int = 24, top: int = 4) -> list[tuple]:
     """(symbol, number of our channels) for symbols more than two channels mention.
+
+    The configured price symbols are left out: they are always talked about.
 
     Forwarded copies count once. This is attention in the channels read here,
     nothing wider.
@@ -104,9 +119,7 @@ def attention(conn, config: dict, now: datetime, hours: int = 24, top: int = 4) 
     ).fetchall()
     seen: dict[str, list[dict]] = {}
     for source_id, text in rows:
-        found = set(_SYMBOL_RE.findall(text or ""))
-        found |= {symbol for symbol, words in aliases.items() if alerts._words(text, words)}
-        for symbol in found:
+        for symbol in set(_SYMBOL_RE.findall(text or "")) - set(aliases):
             seen.setdefault(symbol, []).append({"source_id": source_id, "text": text or ""})
     counted = []
     for symbol, messages in seen.items():
@@ -148,7 +161,9 @@ def markets(conn, config: dict, now: datetime) -> list[dict]:
     ).fetchall()
     result = []
     for question, category, price, change, url in rows:
-        if not url or price is None or (skip and skip.search(f"{question} {category}")):
+        # A market that is all but settled reports an event; that needs its own source.
+        if (not url or price is None or not 0.03 < price < 0.97
+                or (skip and skip.search(f"{question} {category}"))):
             continue
         result.append({
             "id": -(MARKET_ID + len(result)), "domain": "alpha", "links": [url], "name": "Polymarket",
@@ -223,6 +238,9 @@ def agenda(conn, config: dict, now: datetime) -> list[tuple[str, list[dict]]]:
             ).fetchall()
             timed: dict[str, dict] = {}
             for at, title, source in rows:
+                wanted = spec["only"].get(source)
+                if wanted and not re.search(wanted, title):
+                    continue
                 for old, new in spec["words"].items():
                     title = title.replace(old, new)
                 if hub["brief"]["decimal_comma"]:
@@ -259,10 +277,11 @@ def attention_line(counted: list, themes: list, hub: dict) -> str:
         parts.append(labels["attention"] + ": " + ", ".join(
             f"{symbol} ({count} {labels['channels']})" for symbol, count in counted) + ".")
     if themes:
+        # Ranked by trade, but a total says nothing to a reader; the change does.
+        names = hub["brief"]["theme_names"]
         parts.append(labels["volume"] + ": " + ", ".join(
-            f"{name} ${_decimal(volume / 1e6, 1, comma)} {labels['million']}"
-            f" ({'+' if change >= 0 else ''}{_decimal(change, 1, comma)}%)"
-            for name, volume, change in themes) + ".")
+            f"{names.get(name, name)} ({'+' if change >= 0 else ''}{_decimal(change, 1, comma)}%)"
+            for name, _volume, change in themes) + ".")
     return " ".join(parts)
 
 

@@ -45,8 +45,10 @@ def key_of(now: datetime, hub: dict, edition: str | None) -> str:
 
 
 def _period_start(conn, now: datetime) -> datetime:
+    # Only editions count: another kind of letter did not cover the same ground.
     last = conn.execute(
-        f"SELECT max(sent_at) FROM newsletters WHERE sent_at < ? AND {DELIVERED}", (now,)
+        f"SELECT max(sent_at) FROM newsletters WHERE sent_at < ? AND {DELIVERED} "
+        "AND day LIKE '____-__-__-%'", (now,)
     ).fetchone()[0]
     return max(last or now - timedelta(hours=24), now - timedelta(hours=36))
 
@@ -100,6 +102,7 @@ def candidates(conn, config: dict, now: datetime) -> dict[int, dict]:
     opinion = brief.opinion_sources(config)
     found: dict[int, dict] = {}
     per_domain: dict[str | None, int] = {}
+    per_source: dict[str, int] = {}
     for story in stories.load(conn, config, since, until=now):
         # Views are never a fact, nor a second source for one.
         story = stories.without_sources(story, opinion)
@@ -108,15 +111,20 @@ def candidates(conn, config: dict, now: datetime) -> dict[int, dict]:
                 or all(m["source_id"] == "src:polymarket" for m in story["messages"])):
             continue
         domain = brief.domain_of(story["messages"][0]["group_name"], hub)
-        if per_domain.get(domain, 0) >= hub["newsletter"]["candidates_per_domain"]:
+        first = story["sources"][0]
+        if (per_domain.get(domain, 0) >= hub["newsletter"]["candidates_per_domain"]
+                or per_source.get(first, 0) >= hub["newsletter"]["candidates_per_source"]):
             continue
         per_domain[domain] = per_domain.get(domain, 0) + 1
+        per_source[first] = per_source.get(first, 0) + 1
         text = textmatch.strip_residue(story["messages"][0]["text"])[:hub["newsletter"]["story_chars"]]
         if len(story["messages"]) > 1:
             text += "\nLATER: " + story["messages"][-1]["text"][:300]
         found[story["id"]] = {
-            "id": story["id"], "domain": domain, "text": text, "links": story["links"][:4],
+            "id": story["id"], "domain": domain, "text": text, "links": sorted(story["links"], key=brief.is_pointer)[:4],
             "name": story["sources"][0], "sources": story["sources"][:5],
+            # A link to a message is named after the channel that posted it.
+            "names": {m["link"]: m["source"] for m in story["messages"] if m["link"]},
             "origins": story["origins"], "official": story["official"],
         }
     for item in letters(conn, config, now):
@@ -165,7 +173,7 @@ def editor_job(conn, config: dict, edition: str | None = None,
              if item.get(key_) not in (None, False)}
             for item in pool.values()
         ],
-        "voices": [{k: v[k] for k in ("id", "person", "text")} for v in voices],
+        "voices": [{k: v[k] for k in ("id", "person", "date", "text")} for v in voices],
     }
 
 
@@ -183,6 +191,7 @@ def validate(conn, config: dict, picks: dict, now: datetime) -> dict:
     accepted, seen, used_text = [], set(), []
     counts = {"news": 0, "alpha": 0}
     work_left, investigate = hub["newsletter"]["work_points"], ""
+    named: dict[str, int] = {}
     raw_points = picks.get("points")
     for point in raw_points if isinstance(raw_points, list) else []:
         if not isinstance(point, dict) or type(point.get("story_id")) is not int:
@@ -198,17 +207,23 @@ def validate(conn, config: dict, picks: dict, now: datetime) -> dict:
         limit = hub["alpha"]["brief_lines"] if kind == "alpha" else hub["newsletter"]["points"]
         if counts[kind] >= limit:
             continue
+        link = point.get("link")
+        # A full article beats a short message that only points at it.
+        best = item["links"][0]
+        if link not in item["links"] or (brief.is_pointer(link) and not brief.is_pointer(best)):
+            link = best
+        name = brief.source_name(link, item.get("names", {}).get(link, item["name"]))
+        if kind == "news" and named.get(name, 0) >= hub["newsletter"]["points_per_source"]:
+            continue
         if item.get("work") or point.get("work") is True:
             if work_left <= 0:
                 continue
             work_left -= 1
         counts[kind] += 1
+        named[name] = named.get(name, 0) + 1
         seen.add(item["id"])
         used_text.append(item["text"])
         why = _sentence(point.get("why"), MAX_WHY)
-        link = point.get("link")
-        if link not in item["links"]:
-            link = item["links"][0]
         # One point at most is worth a closer look.
         look = "" if investigate else _sentence(point.get("uitzoeken"), MAX_WHY)
         look = look if brief.supported(look, item["text"]) else ""
@@ -216,7 +231,7 @@ def validate(conn, config: dict, picks: dict, now: datetime) -> dict:
         accepted.append({
             "story_id": item["id"], "domain": domain, "what": what,
             "why": why if brief.supported(why, item["text"]) else "",
-            "link": link, "name": brief.source_name(link, item["name"]), "uitzoeken": look,
+            "link": link, "name": name, "uitzoeken": look,
             "belang": point.get("belang") if point.get("belang") in IMPORTANCE else "normaal",
         })
 
@@ -231,7 +246,7 @@ def validate(conn, config: dict, picks: dict, now: datetime) -> dict:
         voice = voices.get(insight.get("voice_id")) if isinstance(insight, dict) else None
         text = _sentence(insight.get("text"), MAX_LINE) if voice else ""
         if text and brief.supported(text, voice["text"]) and len(insights) < 2:
-            insights.append({"person": voice["person"], "text": text, "url": voice["link"]})
+            insights.append({"person": f"{voice['person']} ({voice['date']})", "text": text, "url": voice["link"]})
 
     summary = _sentence(picks.get("summary"), MAX_SUMMARY)
     if not accepted or not brief.supported(summary, " ".join(used_text)):
