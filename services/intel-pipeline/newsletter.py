@@ -23,6 +23,9 @@ log = logging.getLogger("intel-pipeline.newsletter")
 
 VARIANT = "personal"
 IMPORTANCE = ("hoog", "normaal")
+# The previous version also recorded bulletins it never delivered; those do not
+# count. A "daily" row without a message id is one being sent right now.
+DELIVERED = "(chat_message_id IS NOT NULL OR mode = 'daily')"
 MAX_WHAT, MAX_WHY = 200, 240
 
 
@@ -32,7 +35,7 @@ def today(now: datetime, hub: dict) -> str:
 
 def _period_start(conn, now: datetime) -> datetime:
     last = conn.execute(
-        "SELECT max(sent_at) FROM newsletters WHERE sent_at < ?", (now,)
+        f"SELECT max(sent_at) FROM newsletters WHERE sent_at < ? AND {DELIVERED}", (now,)
     ).fetchone()[0]
     return max(last or now - timedelta(hours=24), now - timedelta(hours=72))
 
@@ -89,7 +92,8 @@ def editor_job(conn, config: dict, now: datetime | None = None) -> dict | None:
     now = now or hubconfig.utcnow()
     hub = hubconfig.settings(config)
     day = today(now, hub)
-    if conn.execute("SELECT 1 FROM newsletters WHERE day = ?", (day,)).fetchone():
+    if conn.execute(f"SELECT 1 FROM newsletters WHERE day = ? AND {DELIVERED}",
+                    (day,)).fetchone():
         return None
     pool = candidates(conn, config, now, for_model=True)
     mail = letters(conn, config, now)
@@ -221,7 +225,7 @@ def current(conn, config: dict, now: datetime | None = None) -> dict:
     hub = hubconfig.settings(config)
     day = today(now, hub)
     sent = conn.execute(
-        "SELECT body, sent_at FROM newsletters WHERE day = ?", (day,)).fetchone()
+        f"SELECT body, sent_at FROM newsletters WHERE day = ? AND {DELIVERED}", (day,)).fetchone()
     state = sources.health(conn, config, now)
     return {
         "day": day, "sent": sent is not None, "text": sent[0] if sent else None,
@@ -248,7 +252,7 @@ def send(conn_factory, config: dict, delivery, now: datetime | None = None) -> d
                 return {**found, "status": "no_delivery"}
             body = compose(conn, config, points, now)
             # Claimed before sending, so a second run cannot send it again.
-            conn.execute("INSERT INTO newsletters VALUES (?, ?, NULL, 'editor', ?, ?)",
+            conn.execute("INSERT OR REPLACE INTO newsletters VALUES (?, ?, NULL, 'daily', ?, ?)",
                          (found["day"], now, body,
                           json.dumps([p["story_id"] for p in points])))
         finally:

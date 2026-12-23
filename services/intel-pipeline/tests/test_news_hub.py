@@ -215,6 +215,19 @@ def test_without_a_selection_nothing_is_sent(path):
     assert outbox.sent == []
 
 
+def test_a_bulletin_the_old_version_never_delivered_does_not_block(path):
+    seeded(path, ("-1001", BRIDGE, 600))
+    story_id = story_of(path)
+    conn = duckdb.connect(path)
+    conn.execute("INSERT INTO newsletters VALUES ('2026-03-04', ?, NULL, 'rules', 'old', '[]')",
+                 (NOW - timedelta(hours=1),))
+    newsletter.accept(conn, CONFIG, "2026-03-04", [{"story_id": story_id, "what": "News"}], NOW)
+    conn.close()
+    outbox = Outbox()
+    assert newsletter.send(factory(path), CONFIG, outbox, NOW)["status"] == "sent"
+    assert len(outbox.sent) == 1
+
+
 def test_newsletter_is_sent_once_and_silently(path):
     seeded(path, ("-1001", BRIDGE, 600))
     story_id = story_of(path)
