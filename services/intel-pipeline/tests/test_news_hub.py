@@ -632,7 +632,8 @@ def test_a_source_kept_out_of_now_neither_raises_nor_confirms(path):
         ("-1003", "Missile strike hits northern harbour district, video shows - EXAMPLE TV", 3))
     seeded(path, *reports)
     config = {**CONFIG, "groups": {"world": {"channels": [
-        {"channel_id": -1003, "name": "busy", "now": False}]}}}
+        {"channel_id": -1002, "name": "busy", "now": False},
+        {"channel_id": -1003, "name": "unofficial", "now": False}]}}}
     conn = duckdb.connect(path)
     found = stories.load(conn, config, NOW - timedelta(days=1))
     alerts.evaluate(conn, config, found, [], NOW)
