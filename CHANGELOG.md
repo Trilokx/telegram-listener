@@ -6,6 +6,14 @@ versioning.
 
 ## [Unreleased]
 
+### Fixed morning layout (opt-in, `hub.morning.enabled`)
+
+- A sectioned Telegram HTML morning edition with every figure produced by code,
+  bounded source lookups, checks before sending and the ordinary bulletin as
+  fallback. `--proef` writes a preview without sending.
+- The insider source also keeps large open-market sales (with the 10b5-1 mark)
+  and the filer's role; only the morning edition uses them.
+
 ### News hub (opt-in, `hub.enabled`)
 
 - RSS/Atom, Hacker News, Techmeme and Polymarket sources next to Telegram, each

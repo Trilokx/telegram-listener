@@ -460,6 +460,12 @@ class EditorResult(BaseModel):
     picks: dict
 
 
+class MorningText(BaseModel):
+    written: dict
+    extra: list = []
+    dry: bool = False
+
+
 class FeedBody(BaseModel):
     content: str  # base64 of the feed as the publisher sent it
 
@@ -605,6 +611,16 @@ def newsletter_current(edition: Edition = None):
 @app.post("/newsletter/send", dependencies=[Depends(require_auth)])
 def newsletter_send(edition: Edition = None):
     return hub.send_newsletter(edition)
+
+
+@app.get("/newsletter/morning-job", dependencies=[Depends(require_auth)])
+def morning_job():
+    return {"job": hub.morning_job()}
+
+
+@app.post("/newsletter/morning", dependencies=[Depends(require_auth)])
+def morning_send(payload: MorningText):
+    return hub.send_morning(payload.written, payload.extra, payload.dry)
 
 
 @app.get("/newsletter/editor-job", dependencies=[Depends(require_auth)])

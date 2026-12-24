@@ -160,6 +160,41 @@ def parse_form4(document: str) -> dict | None:
     }
 
 
+def parse_sales(document: str) -> dict | None:
+    """Open-market sales (code S) of one ownership filing, and the filer's role."""
+    match = re.search(r"<ownershipDocument>.*?</ownershipDocument>", document, re.DOTALL)
+    if not match or "<!ENTITY" in match[0]:
+        return None
+    root = ET.fromstring(match[0])
+    relation = root.find("./reportingOwner/reportingOwnerRelationship")
+    role = ""
+    if relation is not None:
+        role = (relation.findtext("officerTitle") or "").strip()
+        if not role and relation.findtext("isDirector") in ("1", "true"):
+            role = "director"
+        if not role and relation.findtext("isTenPercentOwner") in ("1", "true"):
+            role = "10% owner"
+    sales = []
+    for row in root.findall("./nonDerivativeTable/nonDerivativeTransaction"):
+        if (row.findtext("./transactionCoding/transactionCode") != "S"
+                or row.findtext("./transactionAmounts/transactionAcquiredDisposedCode/value") != "D"):
+            continue
+        shares = float(row.findtext("./transactionAmounts/transactionShares/value") or 0)
+        price = float(row.findtext("./transactionAmounts/transactionPricePerShare/value") or 0)
+        sales.append((row.findtext("./transactionDate/value"), shares * price))
+    issuer = root.find("./issuer")
+    symbol = next(((c.text or "").strip().upper() for c in ([] if issuer is None else issuer)
+                   if c.tag.endswith("Symbol")), "")
+    return {
+        "symbol": symbol, "role": role[:60],
+        "seller": root.findtext("./reportingOwner/reportingOwnerId/rptOwnerName"),
+        "value": sum(value for _, value in sales),
+        "traded": max((day for day, _ in sales if day), default="")[:10],
+        # The filing marks a trade under a pre-arranged plan.
+        "planned": (root.findtext("./aff10b5One") or "") in ("1", "true"),
+    }
+
+
 def insider_buys(spec: dict, state: dict, now: datetime, fetch) -> dict:
     """Large purchases by insiders, and three or more buyers in one stock in 14 days."""
     seen = set(state.get("seen", []))
@@ -175,13 +210,21 @@ def insider_buys(spec: dict, state: dict, now: datetime, fetch) -> dict:
     horizon = (now - timedelta(days=14)).date().isoformat()
     book = [b for b in state.get("buys", []) if b["traded"] >= horizon]
     signals = []
+    recent = (now - timedelta(days=3)).isoformat()
+    sales = [s for s in state.get("sales", []) if s["filed"] >= recent]
     for entry in todo:
         try:
             text = fetch(entry["url"].replace("-index.htm", ".txt"), contact=True)
             filing = parse_form4(text.decode("latin-1"))
+            sale = parse_sales(text.decode("latin-1"))
         except Exception:
             continue  # not marked as seen: tried again next round
         _remember(state, "seen", [entry["number"]])
+        # Large sales are kept beside the signals; only the morning edition names one.
+        if sale and sale["symbol"] and sale["value"] >= spec.get("large_sale", 1_000_000):
+            sales.append({**sale, "url": entry["url"], "filed": entry["at"].isoformat()})
+        if filing and sale:
+            filing = {**filing, "role": sale["role"], "filed": entry["at"].isoformat()}
         if not filing or not filing["symbol"] or filing["value"] < spec.get("min_buy", 10_000):
             continue
         if filing["traded"] < horizon:
@@ -204,6 +247,7 @@ def insider_buys(spec: dict, state: dict, now: datetime, fetch) -> dict:
                 asset=filing["symbol"], score=3, public_at=entry["at"],
             ))
     state["buys"] = book
+    state["sales"] = sales[-200:]
     return {"signals": signals}
 
 

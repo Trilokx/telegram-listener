@@ -46,6 +46,14 @@ class Delivery:
         return result.get("message_id") if result else None
 
 
+    def send_html(self, text: str, *, silent: bool) -> int | None:
+        """One message in ordinary Telegram HTML."""
+        result = self.api.call(
+            "sendMessage", chat_id=self.chat_id, text=text, parse_mode="HTML",
+            disable_notification=silent, link_preview_options={"is_disabled": True},
+        )
+        return result.get("message_id") if result else None
+
     def send_rich(self, rich: str, plain: str, *, silent: bool) -> int | None:
         """A rich message; ordinary HTML when Telegram turns that down."""
         result = self.api.call(

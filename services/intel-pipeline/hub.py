@@ -13,6 +13,7 @@ import alpha
 import bot
 import briefing
 import hubconfig
+import morning
 import newsletter
 import processor
 import sources
@@ -112,6 +113,33 @@ def send_alerts(conn_factory, config: dict, delivery, now: datetime) -> int:
             finally:
                 conn.close()
     return sent
+
+
+def morning_job() -> dict | None:
+    """The material of the morning edition; fetches its figures before taking the lock."""
+    market = morning.figures(config(), hubconfig.utcnow()) \
+        if morning.settings(config())["enabled"] else None
+    events = None
+    if market is not None:
+        # The outcomes of moved events are fetched without holding the database.
+        with storage.LOCK:
+            conn = briefing.get_db()
+            try:
+                moved = morning.moved_markets(conn, config(), hubconfig.utcnow())
+            finally:
+                conn.close()
+        events = morning.read_events(moved)
+    with storage.LOCK:
+        conn = briefing.get_db()
+        try:
+            return morning.job(conn, config(), market=market, events=events)
+        finally:
+            conn.close()
+
+
+def send_morning(written: dict, extra: list, dry: bool) -> dict:
+    return morning.send(briefing.get_db, config(), bot.delivery_from_env(), written, extra,
+                        dry=dry)
 
 
 def send_newsletter(edition: str | None = None) -> dict:
