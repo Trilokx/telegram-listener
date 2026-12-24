@@ -95,8 +95,10 @@ def without_sources(story: dict, excluded: set[str]) -> dict | None:
     messages = [m for m in story["messages"] if m["source_id"] not in excluded]
     if len(messages) == len(story["messages"]):
         return story
-    if not messages:
-        return None
+    return _told_by(story, messages) if messages else None
+
+
+def _told_by(story: dict, messages: list[dict]) -> dict:
     return {
         **story, "messages": messages, "headline": headline(messages[0]["text"]),
         "links": links_of(messages),
@@ -104,6 +106,40 @@ def without_sources(story: dict, excluded: set[str]) -> dict | None:
         "origins": textmatch.count_origins(messages[:40]) if len(messages) > 1 else 1,
         "first_seen": messages[0]["at"], "last_seen": messages[-1]["at"],
     }
+
+
+def unconfirmed_sources(config: dict) -> dict[str, set[str]]:
+    """Sources flagged ``needs_confirmation``, with the names others may cite them by."""
+    found = {
+        f"src:{item['key']}": {item.get("name")}
+        for item in (config or {}).get("sources") or [] if item.get("needs_confirmation")
+    } | {
+        str(channel["channel_id"]): {channel.get("name"), channel.get("username")}
+        for group in ((config or {}).get("groups") or {}).values()
+        for channel in (group or {}).get("channels") or [] if channel.get("needs_confirmation")
+    }
+    return {key: {str(n).lower() for n in names if n} for key, names in found.items()}
+
+
+def confirmed(story: dict, marked: dict[str, set[str]], ignored: set[str]) -> dict | None:
+    """The story without what rests on a source that needs confirmation.
+
+    A story such a source takes part in, or is named in, stays only when a message
+    of another origin tells it too; only those messages are kept, while the story keeps its number of
+    origins. A repost, a copy, a mention of the flagged source and anything from
+    ``ignored`` confirm nothing.
+    """
+    messages = story["messages"]
+    names = set().union(*marked.values()) if marked else set()
+    flagged = [m["source_id"] in marked or any(n in m["text"].lower() for n in names)
+               for m in messages]
+    if not any(flagged):
+        return story
+    groups = textmatch.origin_groups(messages)
+    theirs = {group for group, of_theirs in zip(groups, flagged) if of_theirs}
+    kept = [m for m, group in zip(messages, groups)
+            if group not in theirs and m["source_id"] not in ignored]
+    return {**_told_by(story, kept), "origins": story["origins"]} if kept else None
 
 
 def single_sources(config: dict) -> set[str]:

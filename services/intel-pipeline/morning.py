@@ -377,7 +377,8 @@ def best_link(links: list[str]) -> str | None:
 def home_news(conn, config: dict, now: datetime, seen: set, limit: int = 40) -> list[dict]:
     """Recent items of the configured home sources, which the per-source cap would cut."""
     spec = settings(config)
-    ids = (spec["home"] or {}).get("sources") or []
+    ids = [i for i in (spec["home"] or {}).get("sources") or []
+           if i not in stories.unconfirmed_sources(config)]
     if not ids:
         return []
     rows = conn.execute(
@@ -548,6 +549,7 @@ def voices(conn, config: dict, now: datetime) -> dict:
         ids |= {str(c["channel_id"]) for c in
                 ((config.get("groups") or {}).get(group) or {}).get("channels") or []}
     ids &= stories.followed_sources(config)
+    ids -= set(stories.unconfirmed_sources(config))
     rows = []
     if ids:
         rows = conn.execute(

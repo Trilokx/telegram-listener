@@ -948,3 +948,41 @@ def test_balanced_keeps_late_news_of_a_quiet_channel(path):
                              {"points": [point(picked, "Chosen")]}, NOW + timedelta(minutes=2))
     conn.close()
     assert kept == 1
+
+
+@pytest.mark.parametrize("others, offered", [
+    ([], None),
+    ([("-1002", BRIDGE_2)], BRIDGE_2),
+    ([("-1002", BRIDGE)], None),  # the same wording is the same origin
+    ([("-1002", "via @open_wire: " + BRIDGE_2)], None),
+    ([("-1003", BRIDGE_2)], None),  # flagged too, so it confirms nothing
+])
+def test_a_flagged_source_needs_an_independent_second_one(path, others, offered):
+    seeded(path, ("-1001", BRIDGE + " https://example.org/1"),
+           *[(source, f"{text} https://example.org/{n}") for n, (source, text)
+             in enumerate(others, 2)])
+    config = copy.deepcopy(CONFIG)
+    by_id = {c["channel_id"]: c for c in config["groups"]["world"]["channels"]}
+    by_id[-1001].update(needs_confirmation=True, username="open_wire")
+    by_id[-1003]["needs_confirmation"] = True
+    conn = duckdb.connect(path)
+    found = list(newsletter.candidates(conn, config, NOW).values())
+    plain = list(newsletter.candidates(conn, CONFIG, NOW).values())
+    conn.close()
+    assert len(plain) == 1  # without the flag nothing changes
+    if offered is None:
+        assert not found
+    else:
+        (story,) = found
+        assert story["text"].startswith(offered) and BRIDGE not in story["full"]
+        assert story["origins"] == 2 and story["links"] == ["https://example.org/2"]
+
+
+def test_a_repost_that_stands_alone_confirms_nothing(path):
+    seeded(path, ("-1002", "via @open_wire: " + BRIDGE_2 + " https://example.org/2"))
+    config = copy.deepcopy(CONFIG)
+    by_id = {c["channel_id"]: c for c in config["groups"]["world"]["channels"]}
+    by_id[-1001].update(needs_confirmation=True, username="open_wire")
+    conn = duckdb.connect(path)
+    assert not newsletter.candidates(conn, config, NOW)
+    conn.close()
