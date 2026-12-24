@@ -731,3 +731,20 @@ def test_the_tally_counts_sources_of_points_and_linked_messages():
     found = hub.source_tally(conn, config, 7)
     assert found["bulletins"] == 1
     assert [(s["name"], s["bulletins"]) for s in found["sources"]] == [("One", 1), ("Two", 0)]
+
+
+def test_trimming_keeps_what_the_desk_read_leans_on():
+    stories_ = [{**news(i, "A long story"), "domain": d} for i, d in
+                enumerate(["world", "world", "world", "markets", "tech"], 1)]
+    config = copy.deepcopy(CONFIG)
+    config["hub"]["morning"]["room"] = {"world": 3, "tech": 3}
+    draft = written(
+        desk=[{"text": "A calm day.", "refs": ["2"]}],
+        bullets=[{"section": n["domain"], "id": n["id"], "title": "Title " * 15,
+                  "text": "word " * 52, "builder": False} for n in stories_],
+        polymarket=[], followup={})
+    watch = [{"n": i, "day": "Today", "text": "agenda " * 40, "url": None, "name": None}
+             for i in range(1, 7)]
+    text, used = morning.compose(job(news=stories_, watch=watch), draft, config)
+    ids = [s["id"] for s in used]
+    assert "A calm day." in text and "1" in ids and "2" in ids and "3" not in ids

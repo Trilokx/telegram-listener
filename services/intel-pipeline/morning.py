@@ -1028,10 +1028,18 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
         nonlocal follow_text, take
         # The fullest section gives way first, the later one of two equals.
         others = [k for k in reversed(keys) if k != builder and len(bullets[k]) > 1]
+        # A point the desk read does not lean on goes before one it does.
+        leaned = {str(r) for s in sentences for r in s.get("refs") or []}
+        free = {k: [n for n, (key, _row) in enumerate(bullets[k]) if n and key not in leaned]
+                for k in others}
+        spare_in = [k for k in others if free[k]]
         if take:
             take = None
-        elif others:
-            bullets[max(others, key=lambda k: len(bullets[k]))].pop()
+        elif len(details) > 2:
+            details.pop()
+        elif spare_in:
+            key = max(spare_in, key=lambda k: len(bullets[k]))
+            bullets[key].pop(free[key][-1])
         elif details:
             details.pop()
         elif len(watch) > 3:
@@ -1042,6 +1050,8 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
             del predictions[[k for k in keys if k in predictions][-1]]
         elif len(inline) > 1:
             inline.pop()
+        elif others:
+            bullets[max(others, key=lambda k: len(bullets[k]))].pop()
         elif spare["rotation"] or spare["said"]:
             spare["rotation" if spare["rotation"] else "said"] = ""
         elif loose := [k for k in keys if bullets[k] and bullets[k][0][0] not in kept_ids]:

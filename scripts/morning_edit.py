@@ -73,7 +73,8 @@ and decimal separators, the word for million or billion); that is not converting
 it holds for every sentence, also a reserve or a rewrite. In "desk" use no numbers
 unless unavoidable.
 
-"desk": two or three sentences that connect geopolitics, macro, sentiment and the day
+Each desk sentence stands on its own, without a word that refers back to the one
+before. "desk": two or three sentences that connect geopolitics, macro, sentiment and the day
 ahead (liquidity, opening hours as listed in AGENDA). Each sentence is one item with
 "refs": the ids it rests on, only ids you use in this bulletin (candidate ids, market
 ids, "v" message ids used in positions, "a1", "a2" for AGENDA lines, "insider",
@@ -100,7 +101,7 @@ falls over later dates); no percentages and no other figures. Leave empty when n
 fits.
 "voices": what the TRADERS do. "positions": concrete positions, trades or unusual
 flows that a message states, the largest or most telling first, each with the message
-"id" and one sentence; no vague mood, no profit bragging without a position. Do not
+"id" and one full sentence that says who acts; no vague mood, no profit bragging without a position. Do not
 name the reporter, code adds that. For a thesis give whose it is, the position and how
 it stands. {voices}
 "take": when an experienced trader shared a clear line of reasoning about the market
