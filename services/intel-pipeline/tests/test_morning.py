@@ -45,10 +45,15 @@ def job(**changes):
     found = {
         "day": "2026-12-24-ochtend", "dateline": "Thursday 24 December 2026 · 07:30 CET",
         "news": [news(1, "Harbour bridge closed after 3 ships collided"),
-                 news(2, "Central bank keeps its rate"), news(3, "A new open model is out")],
-        "markets": [{"id": "p1", "question": "Will the bridge reopen in January?", "from": 40,
-                     "to": 46, "url": "https://polymarket.com/event/bridge"}],
-        "voices": {"count": 3, "high": False, "messages": [{"person": "a", "text": "I bought 2 lots"}]},
+                 {**news(2, "Central bank keeps its rate"), "domain": "markets"},
+                 {**news(3, "A new open model is out"), "domain": "tech"}],
+        "required": ["world"], "builder_section": "tech", "trusted": ["example-lab.org"],
+        "markets": [{"id": "p1", "question": "Will the bridge reopen in January?",
+                     "shown": "until 31 December 80% (+6) · until 31 January 40%",
+                     "url": "https://polymarket.com/event/bridge"}],
+        "voices": {"count": 3, "high": False, "messages": [
+            {"id": "v1", "person": "Desk A", "text": "I bought 2 lots",
+             "link": "https://t.me/example/5"}]},
         "insider": None,
         "watch": [{"n": 1, "day": "Today", "text": "19:00 · NYSE closes early", "url": None,
                    "name": None}],
@@ -61,7 +66,7 @@ def job(**changes):
 
 def written(**changes):
     found = {
-        "desk": "A calm day with a short session.",
+        "desk": [{"text": "A calm day with a short session.", "refs": ["a1"]}],
         "bullets": [
             {"section": "world", "id": "1", "title": "Bridge", "text": "3 ships collided & it shut."},
             {"section": "markets", "id": "2", "title": "Rates", "text": "The rate stays."},
@@ -69,7 +74,8 @@ def written(**changes):
         ],
         "polymarket": [{"section": "world", "id": "p1", "label": "Bridge reopens in January",
                         "meaning": "A quick repair is priced in a little more."}],
-        "voices": {"text": "One trader bought 2 lots.", "detail": ["hidden when quiet"]},
+        "voices": {"summary": "Buying is the theme.",
+                   "positions": [{"id": "v1", "text": "One trader bought 2 lots."}]},
         "watch": [{"n": 1, "note": "Volume is thin."}],
         "followup": {"id": "1", "text": "Watch for the harbour statement."},
     }
@@ -82,11 +88,13 @@ def test_layout_is_sound_and_model_text_is_escaped():
     assert morning.check_html(text) == []
     assert "&lt;open&gt;" in text and "&amp; it shut" in text
     assert "<pre>Index*         100  +1,0%</pre>" in text
-    assert "40% → 46% (24h)" in text
+    assert "until 31 January 40%, 24h" in text
     assert "(<a href=\"https://example-news.org/1\">Example News</a>)." in text
     assert "it shut (" in text  # no period before the source
-    assert "quiet · 3 messages" in text and "hidden when quiet" not in text
-    assert "<b>19:00</b> — NYSE closes early. Volume is thin." in text
+    assert "quiet · 3 messages" in text and "Buying is the theme" not in text
+    assert 'One trader bought 2 lots (<a href="https://t.me/example/5">reported by Desk A</a>).' in text
+    # The desk read speaks of the short day, so the agenda does not repeat the remark.
+    assert "<b>19:00</b> — NYSE closes early" in text and "Volume is thin" not in text
     assert text.index("World") < text.index("Markets") < text.index("Tech") < text.index("Assets")
     assert [s["id"] for s in used] == ["1", "2", "3"]
 
@@ -94,14 +102,16 @@ def test_layout_is_sound_and_model_text_is_escaped():
 def test_a_number_the_source_does_not_hold_is_refused():
     draft = written()
     draft["bullets"][0]["text"] = "4 ships collided."
-    draft["voices"]["text"] = "Somebody bought 7 lots."
-    with pytest.raises(ValueError, match="three sound points"):
-        morning.compose(job(), draft, CONFIG)
-    draft["bullets"][0]["text"] = "3 ships collided."
+    draft["voices"]["positions"][0]["text"] = "Somebody bought 7 lots."
     text, _ = morning.compose(job(), draft, CONFIG)
-    assert "7 lots" not in text
+    assert "4 ships" not in text and "7 lots" not in text
+    # The world keeps a point: the source's own headline.
+    assert "Harbour bridge closed after 3 ships collided (" in text
+    with pytest.raises(ValueError, match="three sound points"):
+        morning.compose(job(required=[]), draft, CONFIG)
     with pytest.raises(ValueError, match="desk"):
-        morning.compose(job(), written(desk="Stocks rose 12% overnight."), CONFIG)
+        morning.compose(job(), written(desk=[{"text": "Stocks rose 12% overnight.",
+                                              "refs": ["1"]}]), CONFIG)
 
 
 def test_a_missing_figure_drops_its_line_and_nothing_else():
@@ -110,28 +120,50 @@ def test_a_missing_figure_drops_its_line_and_nothing_else():
     assert "<pre>" not in text and "Markets" in text
 
 
-def test_a_signal_needs_eight_messages_and_agreement():
-    voices = {"count": 9, "high": True, "messages": [{"person": "a", "text": "long"}]}
-    text, _ = morning.compose(job(voices=voices),
-                              written(voices={"text": "Longs build.", "detail": ["Two agree."]}),
-                              CONFIG)
-    assert "busy · 9 messages" in text and "<blockquote expandable>Two agree.</blockquote>" in text
-    for quiet in ({**voices, "count": 7}, {**voices, "high": False}):
-        text, _ = morning.compose(job(voices=quiet),
-                                  written(voices={"text": "Longs build.", "detail": ["No."]}),
-                                  CONFIG)
-        assert "quiet ·" in text and "<blockquote expandable>" not in text
+def test_the_label_counts_messages_and_a_signal_needs_agreement():
+    flow = {"summary": "Longs build.", "positions": [{"id": "v1", "text": "Two agree."}]}
+    voices = {**job()["voices"], "count": 9, "high": True}
+    text, _ = morning.compose(job(voices=voices), written(voices=flow), CONFIG)
+    assert "busy · 9 messages" in text and "Longs build." in text
+    assert "<blockquote expandable>Two agree" in text
+    text, _ = morning.compose(job(voices={**voices, "high": False}), written(voices=flow), CONFIG)
+    assert "busy ·" in text and "Longs build" not in text and "Two agree" in text
+    text, _ = morning.compose(job(voices={**voices, "count": 7}), written(voices=flow), CONFIG)
+    assert "quiet ·" in text and "<blockquote expandable>" not in text
 
 
 def test_too_long_drops_whole_items():
     stories_ = [news(i, "A long story") for i in range(1, 11)]
     sections_ = ["world"] * 2 + ["markets"] * 2 + ["tech"] * 4 + ["assets"] * 2
     draft = written(bullets=[
-        {"section": s, "id": str(i), "title": "Title " * 14, "text": "word " * 50}
-        for i, s in enumerate(sections_, 1)], polymarket=[], followup={})
+        {"section": s, "id": str(i), "title": "Title " * 14, "text": "word " * 50,
+         "builder": i == 8} for i, s in enumerate(sections_, 1)], polymarket=[], followup={})
     text, used = morning.compose(job(news=stories_), draft, CONFIG)
-    assert morning.size(text) <= morning.TARGET_MAX and 4 <= len(used) < 10
+    assert morning.size(text) <= morning.MAX_SIZE and 4 <= len(used) < 10
     assert morning.check_html(text) == []
+    # The one thing a builder can use leads its section and survives the trimming.
+    assert "8" in [s["id"] for s in used]
+    assert [s["id"] for s in used if s["id"] in ("5", "6", "7", "8")][0] == "8"
+
+
+def test_a_bulletin_far_too_long_keeps_the_world_and_the_builder_point():
+    stories_ = [news(i, "A long story") for i in range(1, 11)]
+    for i, section in enumerate(["world"] * 2 + ["markets"] * 2 + ["tech"] * 4 + ["assets"] * 2):
+        stories_[i]["domain"] = section
+    long = "word " * 52
+    draft = written(
+        desk=[{"text": "A calm day. " + long, "refs": ["a1"]}],
+        bullets=[{"section": n["domain"], "id": n["id"], "title": "Title " * 15, "text": long,
+                  "builder": n["id"] == "7"} for n in stories_],
+        polymarket=[{"section": "world", "id": "p1", "label": "Bridge " * 11,
+                     "meaning": "repair " * 22}],
+        voices={"summary": "", "positions": [{"id": "v1", "text": "bought " * 28}]},
+        followup={"id": "1", "text": "statement " * 16})
+    watch = [{"n": i, "day": "Today", "text": "agenda " * 20, "url": None, "name": None}
+             for i in range(1, 6)]
+    text, used = morning.compose(job(news=stories_, watch=watch), draft, CONFIG)
+    assert morning.size(text) <= morning.MAX_SIZE and morning.check_html(text) == []
+    assert {"1", "7"} <= {s["id"] for s in used}
 
 
 @pytest.mark.parametrize("text", [
@@ -200,6 +232,93 @@ def test_old_yields_and_dead_markets_are_left_out():
     assert len(found["macro"]) == 2 and "4,50%" in found["macro"][1]
     assert "Gone" not in " ".join(found["macro"]) and found["perp_note"]
     assert len(morning.figures(config, NOW, fetch, feed("2026-12-01"))["macro"]) == 1
+
+
+def test_a_shift_shows_the_whole_event():
+    hub, spec = hubconfig.settings(CONFIG), morning.settings(CONFIG)
+
+    def outcome(label, price, change):
+        return {"groupItemTitle": label, "question": f"{label}?", "outcomePrices": json.dumps([str(price)]),
+                "oneDayPriceChange": change, "closed": False}
+
+    market = {"question": "No change?", "from": 14, "to": 10}  # the one that moved
+    category = morning.event_outcomes({"markets": [
+        outcome("No change", 0.10, -0.04), outcome("25 bps increase", 0.87, 0.03)]})
+    shown = morning.spread(market, category, hub, spec)
+    assert shown.startswith("25 bps increase 87% (+3)") and "No change 10% (-4)" in shown
+    dates = morning.event_outcomes({"markets": [
+        outcome("December 31, 2026", 0.80, 0.06), outcome("January 15, 2027", 0.50, 0.0),
+        outcome("January 31, 2027", 0.40, 0.0)]})
+    shown = morning.spread({"question": "December 31, 2026?", "from": 74,
+                            "to": 80}, dates, hub, spec)
+    assert "80% (+6)" in shown and "40%" in shown
+
+
+def test_the_market_line_says_what_it_means_not_the_figure_again():
+    repeated = written(polymarket=[{"section": "world", "id": "p1", "label": "Bridge",
+                                    "meaning": "The market gives it 80%."}])
+    assert "Polymarket:" not in morning.compose(job(), repeated, CONFIG)[0]
+
+
+def test_desk_and_follow_up_lean_only_on_what_is_shown_or_linked():
+    draft = written(desk=[{"text": "A calm day.", "refs": ["1"]},
+                          {"text": "A tanker was hit.", "refs": ["9"]}],
+                    followup={"id": "9", "text": "Watch the tanker."})
+    extra_news = {**news(9, "A tanker was hit"), "link": None}
+    found = job(news=[*job()["news"], extra_news])
+    text, _ = morning.compose(found, draft, CONFIG)
+    assert "tanker" not in text.lower()
+    found["news"][-1]["link"] = "https://example-news.org/9"
+    text, _ = morning.compose(found, draft, CONFIG)
+    assert "Watch the tanker (<a href=\"https://example-news.org/9\">" in text
+
+
+def test_a_required_section_gets_a_headline_when_every_point_fails():
+    draft = written()
+    draft["bullets"] = [draft["bullets"][1], draft["bullets"][2],
+                        {"section": "tech", "id": "1", "title": "x", "text": "7 ships."}]
+    text, used = morning.compose(job(), draft, CONFIG)
+    assert "Harbour bridge closed" in text and "1" in [s["id"] for s in used]
+
+
+def test_links_are_clean_and_never_a_private_chat_or_a_bare_profile():
+    assert morning.clean_url("https://example.org/a?utm_source=x&id=2&ref=y") == (
+        "https://example.org/a?id=2")
+    for link in ("https://t.me/c/123/4", "https://t.me/open/4", "https://x.com/someone", None):
+        assert not morning.citable(link)
+    assert morning.citable("https://x.com/someone/status/1")
+    assert morning.best_link(["https://t.me/c/1/2", "https://x.com/someone"]) is None
+    found = job()
+    found["voices"]["messages"][0]["link"] = None
+    text, _ = morning.compose(found, written(), CONFIG)
+    assert "(reported by Desk A)" in text and "t.me" not in text
+    assert morning.check_html('<a href="https://t.me/c/1/2">channel</a>')
+
+
+def test_a_primary_source_counts_only_from_a_trusted_site():
+    found = job(news=[{**news(1, "A model is out"), "link": None}])
+    item = {"id": "1", "primary": True, "text": "Model card"}
+    refused = morning.items_of(found, [{**item, "url": "https://blog.example.net/m"}])
+    assert refused["1"]["link"] is None
+    taken = morning.items_of(found, [{**item, "url": "https://example-lab.org/m?utm_medium=a"}])
+    assert taken["1"]["link"] == "https://example-lab.org/m" and taken["1"]["full"] == "Model card"
+
+
+def test_only_a_recently_filed_sale_is_told_in_dutch_amounts(tmp_path):
+    dutch = {"million": "mln", "billion_money": "mld", "thousand": "dzd"}
+    assert morning._money(7_700_000, dutch, True) == "$7,7 mln"
+    conn = duckdb.connect(str(tmp_path / "i.duckdb"))
+    migrate(conn)
+    sale = {"seller": "A Person", "role": "CFO", "value": 7_700_000, "planned": False,
+            "traded": "2026-12-18", "filed": "2026-12-18", "symbol": "EXM",
+            "url": "https://www.sec.gov/x"}
+    conn.execute("INSERT INTO alpha_state (source, state) VALUES ('insider', ?)",
+                 (json.dumps({"sales": [sale]}),))
+    assert morning.insider_line(conn, CONFIG, NOW) is None  # filed last week
+    conn.execute("UPDATE alpha_state SET state = ?",
+                 (json.dumps({"sales": [{**sale, "filed": "2026-12-23T18:00:00"}]}),))
+    text = morning.insider_line(conn, CONFIG, NOW)["text"]
+    assert "$7,7 M of EXM" in text and "filed 23" in text
 
 
 def test_sales_keep_their_plan_and_role():
@@ -423,4 +542,28 @@ def test_a_refused_sentence_is_rewritten_and_read_again():
 
     checked, log = edit.second_reading(job(), [], draft, ask)
     assert len(calls) == 2 and checked["bullets"][0]["text"] == "It shut."
+    assert "Desk A wrote: I bought 2 lots" in calls[0]
     assert log[0]["rewritten"] == "Bridge: It shut."
+
+
+def test_a_section_without_its_point_gets_the_next_candidate():
+    edit = script("morning_edit")
+    release = {**news(4, "A new repository is out"), "domain": "tech"}
+    found = job(news=[*job()["news"], release])
+    draft = written()
+    draft["bullets"] = [{**draft["bullets"][2], "builder": False}]  # security news only
+    asked = []
+
+    def ask(system, prompt, schema):
+        if system == edit.CHECK:
+            return {"verdicts": [{"n": i, "supported": True, "rewrite": ""} for i in range(9)]}
+        asked.append(prompt)
+        return {"bullets": [
+            {"section": "world", "id": "1", "title": "Bridge", "text": "It shut."},
+            {"section": "tech", "id": "4", "title": "Repo", "text": "Out now.", "builder": True}]}
+
+    filled, _log = edit.refill(found, [], draft, "system", ask)
+    assert [b["id"] for b in filled["bullets"]] == ["3", "1", "4"]
+    assert "\"builder\" true" in asked[0]
+    text, _ = morning.compose(found, {**written(), "bullets": filled["bullets"]}, CONFIG)
+    assert text.index("Repo") < text.index("Model")

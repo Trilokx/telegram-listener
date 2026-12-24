@@ -119,10 +119,20 @@ def morning_job() -> dict | None:
     """The material of the morning edition; fetches its figures before taking the lock."""
     market = morning.figures(config(), hubconfig.utcnow()) \
         if morning.settings(config())["enabled"] else None
+    events = None
+    if market is not None:
+        # The outcomes of moved events are fetched without holding the database.
+        with storage.LOCK:
+            conn = briefing.get_db()
+            try:
+                moved = morning.moved_markets(conn, config(), hubconfig.utcnow())
+            finally:
+                conn.close()
+        events = morning.read_events(moved)
     with storage.LOCK:
         conn = briefing.get_db()
         try:
-            return morning.job(conn, config(), market=market)
+            return morning.job(conn, config(), market=market, events=events)
         finally:
             conn.close()
 

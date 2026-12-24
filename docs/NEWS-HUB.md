@@ -119,7 +119,7 @@ configured, a block on what the opinion channels do, and what to watch today.
   and at most three linked pages, read with an honest User-Agent and only when
   `robots.txt` allows it. The key is read from `~/.config/last30days/.env`.
 - **Checked before sending.** Allowed tags and nesting, escaping, link names that
-  are not bare domains, at most 3900 characters (items are dropped above 3200).
+  are not bare domains, at most 3200 visible characters. A longer draft loses items, the least important first; the first point of a required section and the builder point stay.
 - **Voices.** Under eight messages, or without agreement between two channels,
   the block is one line. `voice_groups` adds groups to the opinion channels.
 - **Fallback.** When anything fails before delivery (switched off, pipeline not
