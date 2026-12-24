@@ -61,6 +61,7 @@ LABELS = {
     "planned": " under a 10b5-1 plan", "unplanned": " outside a 10b5-1 plan", "filed": "filed {day}",
     "million": "M", "thousand": "k", "billion_money": "bn", "reports": "reported by {who}",
     "until": "until {day}", "via": "Via {who}:", "source_link": "post", "take": "View",
+    "according": "According to the Telegram channel {who}:",
     "close": "{time} · NYSE closes early", "open": "{time} · NYSE opens",
     "closed": "NYSE closed",
 }
@@ -346,6 +347,26 @@ def citable(url: str | None) -> bool:
 
 def private(url: str | None) -> bool:
     return bool(url) and host_of(url) == "t.me" and urlsplit(url).path.startswith("/c/")
+
+
+def channel_post(names: dict, config: dict) -> tuple[str, str] | None:
+    """(link, channel) of a post in a followed public channel; never a closed one.
+
+    Public means the channel has a ``username`` in the configuration.
+    """
+    public = {str(c["username"]).lower()
+              for group in (config.get("groups") or {}).values()
+              for c in (group or {}).get("channels") or [] if c.get("username")}
+    for link, who in names.items():
+        handle, _, post = urlsplit(link or "").path.strip("/").partition("/")
+        if host_of(link) == "t.me" and handle.lower() in public and post.isdigit():
+            return link, source_name("", who)
+    return None
+
+
+def usable(source: dict) -> bool:
+    """A point may rest on a web source, or else on a channel that is named in it."""
+    return citable(source["link"]) or bool(source.get("says"))
 
 
 def best_link(links: list[str]) -> str | None:
@@ -672,10 +693,13 @@ def job(conn, config: dict, now: datetime | None = None, fetch=brief._get,
     for item in newsletter.candidates(conn, config, now, balanced=True).values():
         if item["domain"] == "alpha":
             continue
-        link = best_link(item["links"])
+        link, says = best_link(item["links"]), None
+        if not link and (post := channel_post(item.get("names") or {}, config)):
+            link, says = post
         news.append({
+            **({"says": says} if says else {}),
             "id": str(item["id"]), "domain": item["domain"], "link": link,
-            "name": source_name(link, item["name"]) if link else item["name"],
+            "name": says or (source_name(link, item["name"]) if link else item["name"]),
             "text": item["text"][:700], "full": item.get("full", item["text"])[:4000],
             "origins": item.get("origins"), "official": bool(item.get("official")),
         })
@@ -753,6 +777,7 @@ def items_of(job_: dict, extra=None) -> dict[str, dict]:
             trusted = any(host == d or host.endswith("." + d) for d in job_.get("trusted", []))
             if trusted and citable(url) and text:
                 found[key].update(link=url, name=source_name(url), full=text)
+                found[key].pop("says", None)
         else:
             found[key]["full"] += "\n---\n" + text
     return found
@@ -773,6 +798,15 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
     pool = items_of(job_, extra)
     numbers = brief.numbers
     figure = job_["figures"]
+
+    def says(source: dict) -> str:
+        """Who reports it, in front of a point that only a channel carries."""
+        who = source.get("says")
+        return f"{esc(labels['according'].format(who=who))} " if who else ""
+
+    def cite(source: dict) -> str:
+        return _link(source["link"], labels["source_link"] if source.get("says")
+                     else source["name"])
 
     def listed(name: str) -> list:
         value = written.get(name)
@@ -795,7 +829,7 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
     for item in ordered:
         section, source = item.get("section"), pool.get(str(item.get("id")))
         title, text = _clean(item.get("title"), 90), _sentence_body(item.get("text"), 260)
-        if (section not in bullets or source is None or not citable(source["link"])
+        if (section not in bullets or source is None or not usable(source)
                 or source["id"] in [s["id"] for s in used] or not title or not text
                 or len(bullets[section]) >= room[section]
                 or (section == spec["builder_section"] and room[section] > 1
@@ -807,20 +841,19 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
             taken[item.get("builder") is True] += 1
         flag = f"{spec['home']['flag']} " if item.get("home") and spec["home"] else ""
         bullets[section].append((source["id"], (
-            f"• {flag}<b>{esc(title)}</b> — {esc(text)} "
-            f"({_link(source['link'], source['name'])}).")))
+            f"• {flag}<b>{esc(title)}</b> — {says(source)}{esc(text)} ({cite(source)}).")))
     # A required section without a point shows the best source's own headline.
     for section in job_.get("required", []):
         if section in bullets and not bullets[section]:
             # Its own words are printed, so only text in the reader's script.
-            spare = [n for n in job_["news"] if n["domain"] == section and citable(n["link"])
+            spare = [n for n in job_["news"] if n["domain"] == section and usable(n)
                      and latin(n["text"])]
             if spare:
                 source = max(spare, key=lambda n: (n.get("official", False), n.get("origins") or 0))
                 used.append(source)
                 bullets[section].append((source["id"], (
-                    f"• {esc(stories.headline(source['text'], 160))} "
-                    f"({_link(source['link'], source['name'])}).")))
+                    f"• {says(source)}{esc(stories.headline(source['text'], 160))} "
+                    f"({cite(source)}).")))
     if len(used) < 3:
         raise ValueError("fewer than three sound points")
 
@@ -962,13 +995,12 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
     def follow_row() -> str:
         if not follow_text:
             return ""
-        row = f"• <b>{esc(hub['labels']['days'][0])}</b> — {esc(follow_text)}"
-        if follow_source["id"] in printed():
-            return row
-        # Not in the bulletin, so it needs its own source.
-        if not citable(follow_source["link"]):
-            return ""
-        return f"{row} ({_link(follow_source['link'], follow_source['name'])})"
+        row = (f"• <b>{esc(hub['labels']['days'][0])}</b> — "
+               f"{says(follow_source)}{esc(follow_text)}")
+        if usable(follow_source):
+            return f"{row} ({cite(follow_source)})"
+        # Without a link of its own it may only follow something the bulletin shows.
+        return row if follow_source["id"] in printed() else ""
 
     def build() -> str:
         desk = lead()
@@ -991,8 +1023,10 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
             if section == macro_at and insider_row:
                 body.append(insider_row)
             if section == prices_at:
-                body.append(" ".join(p for p in (head, esc(spare["said"]), *sourced(inline),
-                                                 esc(spare["rotation"])) if p))
+                said_ = spare["said"] if inline or details else ""
+                if said_ or inline or details or spare["rotation"]:
+                    body.append(" ".join(p for p in (head, esc(said_), *sourced(inline),
+                                                     esc(spare["rotation"])) if p))
                 if details:
                     body.append("<blockquote expandable>" + "\n".join(sourced(details))
                                 + "</blockquote>")
@@ -1035,25 +1069,27 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
         spare_in = [k for k in others if free[k]]
         if take:
             take = None
-        elif len(details) > 2:
+        elif spare["said"]:
+            spare["said"] = ""
+        elif len(details) > 3:
             details.pop()
         elif spare_in:
             key = max(spare_in, key=lambda k: len(bullets[k]))
             bullets[key].pop(free[key][-1])
-        elif details:
-            details.pop()
         elif len(watch) > 3:
             watch.pop()
         elif follow_text:
             follow_text = ""
         elif predictions:
             del predictions[[k for k in keys if k in predictions][-1]]
+        elif details:
+            details.pop()
         elif len(inline) > 1:
             inline.pop()
         elif others:
             bullets[max(others, key=lambda k: len(bullets[k]))].pop()
-        elif spare["rotation"] or spare["said"]:
-            spare["rotation" if spare["rotation"] else "said"] = ""
+        elif spare["rotation"]:
+            spare["rotation"] = ""
         elif loose := [k for k in keys if bullets[k] and bullets[k][0][0] not in kept_ids]:
             bullets[loose[-1]].clear()
         elif len(watch) > 1:

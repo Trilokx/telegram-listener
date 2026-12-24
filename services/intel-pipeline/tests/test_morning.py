@@ -748,3 +748,38 @@ def test_trimming_keeps_what_the_desk_read_leans_on():
     text, used = morning.compose(job(news=stories_, watch=watch), draft, config)
     ids = [s["id"] for s in used]
     assert "A calm day." in text and "1" in ids and "2" in ids and "3" not in ids
+
+
+def test_a_public_channel_of_the_list_is_a_source_of_last_resort():
+    config = {"groups": {"a": {"channels": [{"channel_id": -1001, "username": "openwire"},
+                                            {"channel_id": -1002}]}}}
+    post = "https://t.me/openwire/7"
+    assert morning.channel_post({post: "Open Wire"}, config) == (post, "Open Wire")
+    for closed in ("https://t.me/c/1002/7", "https://t.me/stranger/7", "https://t.me/openwire"):
+        assert morning.channel_post({closed: "x"}, config) is None
+
+
+def test_a_channel_point_says_who_reports_it_and_a_web_source_wins():
+    relayed = {**news(1, "A claim"), "domain": "world", "link": "https://t.me/openwire/7",
+               "says": "Open Wire", "name": "Open Wire"}
+    others = [{**news(i, "Other"), "domain": d} for i, d in ((2, "markets"), (3, "tech"))]
+    draft = written(
+        desk=[{"text": "A calm day.", "refs": ["1"]}],
+        bullets=[{"section": n["domain"], "id": n["id"], "title": "Title", "text": "Something",
+                  "builder": False} for n in [relayed, *others]],
+        polymarket=[], followup={"id": "1", "text": "Watch this"})
+    text, _ = morning.compose(job(news=[relayed, *others]), draft, CONFIG)
+    who = "According to the Telegram channel Open Wire: "
+    assert f"{who}Something" in text and f"{who}Watch this" in text
+    assert '<a href="https://t.me/openwire/7">post</a>' in text
+    found = morning.items_of({"news": [relayed], "trusted": ["reuters.com"]}, [
+        {"id": "1", "url": "https://www.reuters.com/a", "primary": True, "text": "Original"}])
+    assert "says" not in found["1"] and found["1"]["link"] == "https://www.reuters.com/a"
+
+
+def test_a_summary_never_stands_without_positions():
+    trench = {"count": 40, "high": True,
+              "messages": [{"id": "v1", "person": "Desk", "text": "Long coins", "link": None}]}
+    flow = {"summary": "Signals differ.", "positions": []}
+    text, _ = morning.compose(job(voices=trench), written(voices=flow), CONFIG)
+    assert "Signals differ" not in text

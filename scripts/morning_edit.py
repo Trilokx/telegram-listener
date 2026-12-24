@@ -60,6 +60,8 @@ Candidates and messages may be in other languages, Chinese included; write in
 {language} all the same. The same event told by several of them, also in different
 languages, is one point. From another language take no amount that you would have to
 convert. What a trader holds or argues is what that trader thinks, never a tip.
+A candidate marked "one_channel_claims" is only what one channel reports: word it as
+its report, not as established fact. The bulletin prints the channel name itself.
 
 Explain, never list: each point is one flowing sentence with both the fact and what it
 means for markets, sentiment or practice. No labels such as BULLISH. Skip anything
@@ -296,7 +298,9 @@ def candidates(job: dict, extra: list, length: int, only: set | None = None) -> 
         item = {"id": c["id"], "domain": c["domain"], "source": c["name"], "text": c["text"][:length],
                 **({"official": True} if c.get("official") else {}),
                 **({"home": True} if c.get("home") else {}),
-                **({} if c["link"] or c["id"] in primary else {"needs_source": True})}
+                **({} if c["link"] or c["id"] in primary else {"needs_source": True}),
+                **({"one_channel_claims": True}
+                   if c.get("says") and c["id"] not in primary else {})}
         if c["id"] in primary:
             item["primary_source"] = primary[c["id"]][:2500]
         if c["id"] in pages:
@@ -318,7 +322,7 @@ def gather(job: dict, plan: dict, lookups: Lookups) -> list[dict]:
     # Original sources first: without one the point cannot be printed at all.
     for wanted in (plan.get("sources") or [])[:2]:
         key = str(wanted.get("id")) if isinstance(wanted, dict) else ""
-        if key not in news or news[key]["link"]:
+        if key not in news or (news[key]["link"] and not news[key].get("says")):
             continue
         for hit in lookups.search(str(wanted.get("query", "")), on_x=False):
             if trusted(hit["url"], job.get("trusted", [])):
