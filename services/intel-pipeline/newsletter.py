@@ -133,6 +133,10 @@ def _spread(found: list[dict]) -> list[dict]:
     return _turns([s for queue in queues.values() for s in _turns(queue, age)], source)
 
 
+def _unfollowed(story: dict, followed: set[str]) -> set[str]:
+    return {m["source_id"] for m in story["messages"] if m["source_id"] not in followed}
+
+
 def candidates(conn, config: dict, now: datetime, balanced: bool = False) -> dict[int, dict]:
     """Everything the editor may choose from, by id.
 
@@ -147,13 +151,15 @@ def candidates(conn, config: dict, now: datetime, balanced: bool = False) -> dic
     found: dict[int, dict] = {}
     per_domain: dict[str | None, int] = {}
     per_source: dict[str, int] = {}
-    loaded = stories.load(conn, config, since, until=now)
+    marked = stories.unconfirmed_sources(config)
+    loaded = [s for s in (
+        stories.confirmed(story, marked, opinion | _unfollowed(story, followed))
+        for story in stories.load(conn, config, since, until=now)) if s]
     setting = bool(hub["newsletter"]["balanced"])
     for story in _spread(loaded) if balanced or setting else loaded:
         # Views are never a fact, nor a second source for one.
         # Nor is anything taken or linked from a source that is no longer followed.
-        story = stories.without_sources(story, opinion | {
-            m["source_id"] for m in story["messages"] if m["source_id"] not in followed})
+        story = stories.without_sources(story, opinion | _unfollowed(story, followed))
         # A channel that was just joined brings old messages; those are not news.
         if (story is None or story["last_seen"] < since
                 or story["first_seen"] < now - timedelta(hours=36)

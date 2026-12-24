@@ -165,7 +165,12 @@ def origin_keys(text: str, links: list[str]) -> set[str]:
 
 
 def count_origins(messages: list[dict]) -> int:
-    """Independent origins among messages with ``source_id``, ``text`` and ``url``.
+    """Independent origins among messages with ``source_id``, ``text`` and ``url``."""
+    return len(set(origin_groups(messages)))
+
+
+def origin_groups(messages: list[dict]) -> list[int]:
+    """The origin of each message, as a number that messages of one origin share.
 
     Messages sharing a channel, link, named reporter or near-identical wording are
     one origin.
@@ -195,4 +200,4 @@ def count_origins(messages: list[dict]) -> int:
         for j in range(i):
             if find(i) != find(j) and index.similarity(counts[i], counts[j]) >= COPY:
                 parent[find(i)] = find(j)
-    return len({find(i) for i in range(len(messages))})
+    return [find(i) for i in range(len(messages))]

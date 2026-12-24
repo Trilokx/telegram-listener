@@ -79,7 +79,7 @@ def is_pointer(url: str) -> bool:
 
 def voices(conn, config: dict, now: datetime, hours: int) -> list[dict]:
     """Messages of the opinion channels that could hold a line of thought."""
-    ids = sorted(opinion_sources(config))
+    ids = sorted(opinion_sources(config) - set(stories.unconfirmed_sources(config)))
     if not ids:
         return []
     rows = conn.execute(
