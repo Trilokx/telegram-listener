@@ -3,7 +3,7 @@ import copy
 import importlib.util
 import io
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -669,11 +669,13 @@ def test_a_section_without_its_point_gets_the_next_candidate():
 
 
 def test_a_busy_source_takes_turns_with_the_others():
-    stories_ = [{"sources": ["busy"], "official": False, "origins": 1, "last_seen": i, "n": i}
-                for i in range(10)]
-    stories_ += [{"sources": ["calm"], "official": False, "origins": 1, "last_seen": 0, "n": 99}]
+    at = datetime(2026, 3, 4, 12)
+    stories_ = [{"sources": ["busy"], "official": False, "origins": 1, "n": i,
+                 "last_seen": at + timedelta(minutes=i)} for i in range(10)]
+    stories_ += [{"sources": ["calm"], "official": False, "origins": 1, "n": 99, "last_seen": at}]
     order = [s["n"] for s in newsletter._spread(stories_)]
-    assert order[:3] == [9, 99, 8]
+    # The newest of the busy source, then the other source, then an earlier part of the period.
+    assert order[:3] == [9, 99, 6]
     messages = [{"person": "busy", "n": i} for i in range(50)] + [{"person": "calm", "n": 99}]
     assert [m["n"] for m in morning._fair(messages, 3)] == [48, 49, 99]
 

@@ -79,6 +79,9 @@ DEFAULTS = {
         "points": 8,
         "candidates_per_domain": 22,
         "candidates_per_source": 6,
+        # Fill those caps by turns between sources and across the period, instead of
+        # by score. The morning layout always does.
+        "balanced": False,
         # At most this many news points that name the same source.
         "points_per_source": 2,
         "story_chars": 500,
