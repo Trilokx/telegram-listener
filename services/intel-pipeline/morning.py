@@ -1071,6 +1071,10 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
             take = None
         elif spare["said"]:
             spare["said"] = ""
+        # A follow line about news the bulletin already prints adds the least.
+        elif follow_text and follow_source["id"] in {
+                key for rows in bullets.values() for key, _row in rows}:
+            follow_text = ""
         elif len(details) > 3:
             details.pop()
         elif spare_in:

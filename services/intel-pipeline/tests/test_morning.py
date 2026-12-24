@@ -783,3 +783,25 @@ def test_a_summary_never_stands_without_positions():
     flow = {"summary": "Signals differ.", "positions": []}
     text, _ = morning.compose(job(voices=trench), written(voices=flow), CONFIG)
     assert "Signals differ" not in text
+
+
+def test_a_follow_line_on_printed_news_goes_before_any_point():
+    stories_ = [{**news(i, "A long story"), "domain": d} for i, d in
+                enumerate(["world", "world", "markets", "tech", "tech", "tech"], 1)]
+    config = copy.deepcopy(CONFIG)
+    config["hub"]["morning"]["room"] = {"world": 2, "tech": 3}
+    draft = written(
+        desk=[{"text": "A calm day.", "refs": ["1"]}],
+        bullets=[{"section": n["domain"], "id": n["id"], "title": "Title " * 12,
+                  "text": "word " * 45, "builder": n["id"] in ("4", "5")} for n in stories_],
+        polymarket=[], followup={"id": "1", "text": "Watch this " * 14})
+
+    def made(length):
+        watch = [{"n": 1, "day": "Today", "text": "a" * length, "url": None, "name": None}]
+        return morning.compose(job(news=stories_, watch=watch), draft, config)
+
+    # The longest agenda line with which everything but the follow line still fits.
+    length = next(n for n in range(2000, 0, -10) if len(made(n)[1]) == 6)
+    text, used = made(length)
+    assert "Watch this" not in text
+    assert {"1", "2", "3", "4", "5", "6"} == {s["id"] for s in used}
