@@ -122,8 +122,8 @@ configured, a block on what the opinion channels do, and what to watch today.
   are not bare domains, at most 3200 visible characters. A longer draft loses items, the least important first; the first point of a required section and the builder point stay.
 - **Sources.** A point needs a web page or a single post; no chat channel, no
   bare profile. The `required` sections are refilled when every point fails, and
-  `builder_section` leads with a model release, repository or tool when a usable
-  one exists.
+  `builder_section` holds points for builders (one less than its room) and at
+  most one other story; those are trimmed last.
 - **Voices.** Under eight messages, or without agreement between two channels,
   the block is one line. `voice_groups` adds groups to the opinion channels.
 - **Fallback.** When anything fails before delivery (switched off, pipeline not
@@ -144,6 +144,7 @@ hub:
     macro_section: markets
     required: [world]               # sections that always carry news
     builder_section: tech
+    theme_names: {}                 # other theme names than in the other editions
     words: {}                       # prediction-market outcome names to reword
     perps: {dex: "", symbols: {}}   # perpetuals in the macro table
     assets: []                      # second table; default now.price_symbols

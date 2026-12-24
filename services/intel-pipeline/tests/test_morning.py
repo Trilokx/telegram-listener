@@ -88,7 +88,7 @@ def test_layout_is_sound_and_model_text_is_escaped():
     assert morning.check_html(text) == []
     assert "&lt;open&gt;" in text and "&amp; it shut" in text
     assert "<pre>Index*         100  +1,0%</pre>" in text
-    assert "until 31 January 40%, 24h" in text
+    assert "until 31 January 40%, 24h." in text
     assert "(<a href=\"https://example-news.org/1\">Example News</a>)." in text
     assert "it shut (" in text  # no period before the source
     assert "quiet · 3 messages" in text and "Buying is the theme" not in text
@@ -144,6 +144,99 @@ def test_too_long_drops_whole_items():
     # The one thing a builder can use leads its section and survives the trimming.
     assert "8" in [s["id"] for s in used]
     assert [s["id"] for s in used if s["id"] in ("5", "6", "7", "8")][0] == "8"
+
+
+def test_the_market_source_is_named_once_and_is_the_link():
+    text, _ = morning.compose(job(), written(), CONFIG)
+    assert ('<b><a href="https://polymarket.com/event/bridge">Polymarket</a>:</b> '
+            "Bridge reopens in January") in text
+    assert text.count("Polymarket") == 1
+
+
+def test_the_builder_section_holds_two_builder_points_and_one_other():
+    config = copy.deepcopy(CONFIG)
+    config["hub"]["morning"]["room"] = {"tech": 3}
+    stories_ = [{**news(i, "A release"), "domain": "tech"} for i in range(4, 9)]
+    draft = written()
+    draft["bullets"] = draft["bullets"][:2] + [
+        {"section": "tech", "id": str(i), "title": "Point", "text": "Out now.",
+         "builder": i in (6, 7, 8)} for i in range(4, 9)]
+    _, used = morning.compose(job(news=[*job()["news"], *stories_]), draft, config)
+    assert [s["id"] for s in used if s["id"] not in ("1", "2")] == ["6", "7", "4"]
+    # Without a second builder point the place stays empty.
+    for item in draft["bullets"]:
+        item["builder"] = item["id"] == "6"
+    _, used = morning.compose(job(news=[*job()["news"], *stories_]), draft, config)
+    assert [s["id"] for s in used if s["id"] not in ("1", "2")] == ["6", "4"]
+
+
+def test_a_shared_trader_source_is_named_once():
+    voices = job()["voices"]
+    second = {**voices["messages"][0], "id": "v2", "link": "https://t.me/example/6"}
+    voices = {**voices, "messages": [voices["messages"][0], second]}
+    flow = {"summary": "", "positions": [{"id": "v1", "text": "First bought 2 lots."},
+                                         {"id": "v2", "text": "Second sold."}]}
+    text, _ = morning.compose(job(voices=voices), written(voices=flow), CONFIG)
+    assert "Via Desk A: First bought 2 lots" in text and text.count("Desk A") == 1
+    assert 'href="https://t.me/example/5">post</a>' in text
+    assert 'href="https://t.me/example/6">post</a>' in text
+    voices["messages"][1] = {**second, "person": "Desk B"}
+    text, _ = morning.compose(job(voices=voices), written(voices=flow), CONFIG)
+    assert "Via " not in text and "reported by Desk B" in text
+
+
+def test_asset_prices_carry_a_dollar_sign_in_line():
+    config = copy.deepcopy(CONFIG)
+    config["hub"]["morning"]["assets"] = ["AAA", "BBB"]
+
+    def fetch(url, body=None):
+        day = {"prevDayPx": "100", "dayNtlVlm": "5"}
+        return {"universe": [{"name": "AAA"}, {"name": "BBB"}]}, [
+            {**day, "markPx": "48288"}, {**day, "markPx": "60.5"}]
+
+    lines = morning.figures(config, NOW, fetch)["assets"]
+    assert "$48.288" in lines[0] and "$60,50" in lines[1]
+    assert lines[0].index("48.288") + 6 == lines[1].index("60,50") + 5
+
+
+def test_a_trader_view_needs_a_link_and_goes_first_when_space_runs_short():
+    voices = job()["voices"]
+    voices["messages"].append({"id": "v2", "person": "Desk B", "text": "Rates drive this.",
+                               "link": "https://t.me/example/7"})
+    flow = {**written()["voices"], "take": {"id": "v2", "text": "Rates lead the market."}}
+    text, _ = morning.compose(job(voices=voices), written(voices=flow), CONFIG)
+    assert '<b>View Desk B:</b> Rates lead the market (<a href="https://t.me/example/7">' in text
+    voices["messages"][1]["link"] = None
+    assert "View Desk B" not in morning.compose(job(voices=voices), written(voices=flow), CONFIG)[0]
+    voices["messages"][1]["link"] = "https://t.me/example/7"
+    stories_ = [{**news(i, "A long story"), "domain": d} for i, d in
+                enumerate(["world", "world", "markets", "markets", "tech", "tech", "tech"], 1)]
+    draft = written(voices=flow, bullets=[
+        {"section": n["domain"], "id": n["id"], "title": "Title " * 15, "text": "word " * 52,
+         "builder": n["id"] in ("5", "6")} for n in stories_])
+    config = copy.deepcopy(CONFIG)
+    config["hub"]["morning"]["room"] = {"tech": 3}
+    text, used = morning.compose(job(news=stories_, voices=voices), draft, config)
+    assert morning.size(text) <= morning.MAX_SIZE and "View Desk B" not in text
+    assert {"5", "6", "7"} <= {s["id"] for s in used}
+
+
+def test_an_original_source_is_searched_before_the_posts():
+    edit = script("morning_edit")
+    asked = []
+
+    class Fake:
+        def search(self, query, on_x=True):
+            asked.append((query, on_x))
+            return [{"url": "https://example-lab.org/m", "text": "card"}] if not on_x else []
+
+        def page(self, url):
+            return "Model card"
+
+    found = job(news=[{**news(1, "A model is out"), "link": None}])
+    extra = edit.gather(found, {"queries": ["a", "b"], "pages": [],
+                                "sources": [{"id": "1", "query": "card"}]}, Fake())
+    assert asked[0] == ("card", False) and extra[0]["primary"] and "1" in edit.usable(found, extra)
 
 
 def test_a_bulletin_far_too_long_keeps_the_world_and_the_builder_point():

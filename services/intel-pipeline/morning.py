@@ -60,7 +60,7 @@ LABELS = {
     "sold": "{who} sold {amount} of {symbol} on {day}{plan}",
     "planned": " under a 10b5-1 plan", "unplanned": " outside a 10b5-1 plan", "filed": "filed {day}",
     "million": "M", "thousand": "k", "billion_money": "bn", "reports": "reported by {who}",
-    "until": "until {day}",
+    "until": "until {day}", "via": "Via {who}:", "source_link": "post", "take": "View",
     "close": "{time} · NYSE closes early", "open": "{time} · NYSE opens",
     "closed": "NYSE closed",
 }
@@ -78,6 +78,8 @@ def settings(config: dict) -> dict:
         "required": ["world"],
         # The section that leads with something a builder can use, when there is one.
         "builder_section": "tech",
+        # Theme names that read differently here than in the other editions.
+        "theme_names": {},
         # English outcome names of prediction markets and what to print instead.
         "words": {},
         # Further domains accepted as a primary source.
@@ -254,7 +256,8 @@ def figures(config: dict, now: datetime, fetch=brief._get, fetch_text=brief._get
                 if not move:
                     continue
                 price, change = move
-                line = f"{asset:<5}{_fmt(price, 0 if price >= 100 else 2, comma):>7} {_pct(change, comma):>6}"
+                amount = "$" + _fmt(price, 0 if price >= 100 else 2, comma)
+                line = f"{asset:<5}{amount:>8} {_pct(change, comma):>6}"
                 extra = []
                 # Funding and open interest only for the first, to keep lines short.
                 if not assets:
@@ -271,7 +274,7 @@ def figures(config: dict, now: datetime, fetch=brief._get, fetch_text=brief._get
     rotation = ""
     if hub["brief"]["themes_url"]:
         themes = brief.quotes({"hub": {"brief": {**hub["brief"], "prices_url": None}}}, fetch)["themes"]
-        names = hub["brief"]["theme_names"]
+        names = {**hub["brief"]["theme_names"], **(spec["theme_names"] or {})}
         rotation = ", ".join(f"{names.get(n, n)} {_pct(c, comma)}" for n, _volume, c in themes)
     return {"macro": macro, "perp_note": perps, "assets": assets, "rotation": rotation}
 
@@ -716,6 +719,12 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
     room = {s["key"]: s["room"] for s in layout}
     bullets: dict[str, list[tuple[str, str]]] = {key: [] for key in room}
     used: list[dict] = []
+    # The builder section holds points for builders and at most one large other story.
+    taken = {True: 0, False: 0}
+
+    def full(section: str, builder: bool) -> bool:
+        return taken[builder] >= (room[section] - 1 if builder else 1)
+
     # More points than there is room for are reserves for refused or unusable ones.
     # What a builder can use goes first in its section, so trimming never takes it first.
     ordered = sorted(listed("bullets"), key=lambda item: not (
@@ -726,9 +735,13 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
         if (section not in bullets or source is None or not citable(source["link"])
                 or source["id"] in [s["id"] for s in used] or not title or not text
                 or len(bullets[section]) >= room[section]
+                or (section == spec["builder_section"] and room[section] > 1
+                    and full(section, item.get("builder") is True))
                 or not numbers(f"{title} {text}") <= numbers(source["full"])):
             continue
         used.append(source)
+        if section == spec["builder_section"]:
+            taken[item.get("builder") is True] += 1
         flag = f"{spec['home']['flag']} " if item.get("home") and spec["home"] else ""
         bullets[section].append((source["id"], (
             f"• {flag}<b>{esc(title)}</b> — {esc(text)} "
@@ -759,8 +772,8 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
             continue
         del markets[market["id"]]
         predictions[section] = (market["id"], (
-            f"• <b>{labels['polymarket']}:</b> {esc(label)} — {esc(meaning)}. "
-            f"{esc(market['shown'])}, {labels['hours']} ({_link(market['url'], 'Polymarket')})."))
+            f"• <b>{_link(market['url'], labels['polymarket'])}:</b> {esc(label)} — "
+            f"{esc(meaning)}. {esc(market['shown'])}, {labels['hours']}."))
 
     trench = job_["voices"]
     flow = written.get("voices") if isinstance(written.get("voices"), dict) else {}
@@ -776,10 +789,31 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
         if not text or not numbers(text) <= numbers(source["text"]):
             continue
         told.add(source["id"])
-        who = labels["reports"].format(who=source["person"])
-        link = source.get("link")
-        cited = _link(link, who) if link and not private(link) else esc(who)
-        positions.append(f"{esc(text)} ({cited}).")
+        positions.append((source["person"], source.get("link"), text))
+
+    def sourced(rows: list) -> list[str]:
+        """Each position with its source; a shared source is named once, in front."""
+        shared = len(rows) > 1 and len({who for who, _link_, _text in rows}) == 1
+        lines = []
+        for who, link, text in rows:
+            name = labels["source_link"] if shared else labels["reports"].format(who=who)
+            cited = _link(link, name) if link and not private(link) else ""
+            cited = cited or ("" if shared else esc(name))
+            lines.append(f"{esc(text)} ({cited})." if cited else f"{esc(text)}.")
+        if shared:
+            lines[0] = f"{esc(labels['via'].format(who=rows[0][0]))} {lines[0]}"
+        return lines
+
+    # One trader's reasoning, only with a link and only while there is room.
+    view = flow.get("take") if isinstance(flow.get("take"), dict) else {}
+    source = messages.get(str(view.get("id")))
+    text = _sentence_body(view.get("text"), 200)
+    take = None
+    if (source and source["id"] not in told and text and source.get("link")
+            and not private(source["link"]) and numbers(text) <= numbers(source["text"])):
+        take = (source["id"], (
+            f"• <b>{esc(labels['take'])} {esc(source['person'])}:</b> {esc(text)} "
+            f"({_link(source['link'], labels['source_link'])})."))
     everything = numbers(" ".join(m["text"] for m in trench["messages"]))
     said = _clean(flow.get("summary"), 240) if signal else ""
     said = said if said and numbers(said) <= everything else ""
@@ -837,7 +871,7 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
         """The ids of everything a reader can see, which desk and follow-up may lean on."""
         ids = {key for rows in bullets.values() for key, _row in rows}
         ids |= {key for key, _row in predictions.values()} | watch_ids
-        ids |= told | ({"insider"} if insider_row else set())
+        ids |= told | ({"insider"} if insider_row else set()) | ({take[0]} if take else set())
         return ids | ({"figures"} if seen_figures else set())
 
     spoken: set[str] = set()  # agenda lines the desk read already speaks about
@@ -892,10 +926,13 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
             if section == macro_at and insider_row:
                 body.append(insider_row)
             if section == prices_at:
-                body.append(" ".join(p for p in (head, esc(spare["said"]), *inline,
+                body.append(" ".join(p for p in (head, esc(spare["said"]), *sourced(inline),
                                                  esc(spare["rotation"])) if p))
                 if details:
-                    body.append("<blockquote expandable>" + "\n".join(details) + "</blockquote>")
+                    body.append("<blockquote expandable>" + "\n".join(sourced(details))
+                                + "</blockquote>")
+                if take:
+                    body.append(take[1])
             if section in predictions:
                 body.append(predictions[section][1])
             if body:
@@ -915,20 +952,21 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
         out += ["", f"<i>{esc(labels['footer'])}</i>"]
         return "\n".join(out)
 
-    # The only news of the world and the one thing a builder can use always stay.
-    kept_ids = {bullets[key][0][0] for key in job_.get("required", []) if bullets.get(key)}
-    builders = {str(i.get("id")) for i in listed("bullets") if i.get("builder") is True}
-    first = bullets.get(spec["builder_section"]) or []
-    kept_ids |= {first[0][0]} if first and first[0][0] in builders else set()
+    # The only news of the world and the points of the builder section stay longest.
     keys = [s["key"] for s in layout]
+    builder = spec["builder_section"]
+    kept_ids = {bullets[key][0][0] for key in job_.get("required", []) if bullets.get(key)}
+    kept_ids |= {key for key, _row in bullets.get(builder) or []}
 
     def shorten() -> bool:
         """Leave out one item, the least important first; False when nothing can go."""
-        nonlocal follow_text
+        nonlocal follow_text, take
         # The fullest section gives way first, the later one of two equals.
-        longest = max(reversed(keys), key=lambda k: len(bullets[k]))
-        if len(bullets[longest]) > 1:
-            bullets[longest].pop()
+        others = [k for k in reversed(keys) if k != builder and len(bullets[k]) > 1]
+        if take:
+            take = None
+        elif others:
+            bullets[max(others, key=lambda k: len(bullets[k]))].pop()
         elif details:
             details.pop()
         elif len(watch) > 3:
@@ -945,6 +983,8 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
             bullets[loose[-1]].clear()
         elif len(watch) > 1:
             watch.pop()
+        elif len(bullets.get(builder) or []) > 1:
+            bullets[builder].pop()
         else:
             return False
         return True

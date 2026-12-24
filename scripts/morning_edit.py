@@ -38,8 +38,9 @@ Look at the CANDIDATES and name what is missing:
   its cause.
 - "sources": at most one candidate marked "needs_source" that matters enough to find
   its primary source (official blog, repository, model card, Reuters, NOS), with "id"
-  and a short search "query". With fewer than two X queries you may name two. A model
-  release, repository or tool marked "needs_source" comes before anything else here."""
+  and a short search "query". A model release, repository or tool marked
+  "needs_source" comes before anything else here; you may name two, and then write
+  only one X query."""
 
 PLAN_SCHEMA = {
     "type": "object", "required": ["queries", "pages", "sources"],
@@ -77,14 +78,15 @@ of the keys below. "id" is the candidate id it rests on, one point per candidate
 the points for a section add one or two reserves for it, which are printed only when an
 earlier one is refused. Give every section marked required at least one point when a
 candidate allows it. "title" is a short label of a few words, "text" the sentence (at
-most 230 characters). State only what the source states: add no places, relations or
+most 200 characters). State only what the source states: add no places, relations or
 consequences of your own beyond a short reading of why it matters. Prefer an official
 source or a full article. {home}
 SECTIONS:
 {sections}
 Set "builder" to true only for a model release, a repository or a tool that a reader
 who builds software can use; false for security news, policy, opinion or company news.
-The section {builder} carries at least one such point, first, when a candidate allows it.
+The section {builder} holds two such points, first, and one large industry or policy
+story; give reserves for both kinds. Rather leave a place empty than print a weak point.
 "polymarket": at most one per section, only from MARKETS and only when it fits the
 section and tells something. The figures in "shown" are printed by code. "label" names
 the subject in a few words ("Fed in January"). "meaning" says what the market now
@@ -95,6 +97,10 @@ fits.
 flows that a message states, the largest or most telling first, each with the message
 "id" and one sentence; no vague mood, no profit bragging without a position. Do not
 name the reporter, code adds that. {voices}
+"take": when an experienced trader shared a clear line of reasoning about the market
+today, that one message's "id" and the argument in one sentence, without the name. Not
+a mood, not an alert account's report of a trade, never advice; otherwise leave both
+empty.
 "watch": for the AGENDA lines that matter for markets, "n" and a short note (a thing to
 be aware of, never advice); do not repeat the same remark. "followup": one concrete
 thing to follow today or tomorrow, with the candidate "id" it rests on.
@@ -124,8 +130,10 @@ WRITE_SCHEMA = {
         "bullets": _objects(section=_STR, id=_STR, title=_STR, text=_STR, home={"type": "boolean"},
                             builder={"type": "boolean"}),
         "polymarket": _objects(section=_STR, id=_STR, label=_STR, meaning=_STR),
-        "voices": {"type": "object", "required": ["summary", "positions"],
-                   "properties": {"summary": _STR, "positions": _objects(id=_STR, text=_STR)}},
+        "voices": {"type": "object", "required": ["summary", "positions", "take"],
+                   "properties": {"summary": _STR, "positions": _objects(id=_STR, text=_STR),
+                                  "take": {"type": "object", "required": ["id", "text"],
+                                           "properties": {"id": _STR, "text": _STR}}}},
         "watch": _objects(n={"type": "integer"}, note=_STR),
         "followup": {"type": "object", "required": ["id", "text"],
                      "properties": {"id": _STR, "text": _STR}},
@@ -281,13 +289,9 @@ def trusted(url: str, domains: list) -> bool:
 
 def gather(job: dict, plan: dict, lookups: Lookups) -> list[dict]:
     extra, seen = [], set()
-    for query in [q for q in plan.get("queries") or [] if isinstance(q, str)][:2]:
-        for hit in lookups.search(query)[:6]:
-            if hit["url"] not in seen:
-                seen.add(hit["url"])
-                extra.append({"id": f"x{len(seen)}", "url": hit["url"], "text": hit["text"]})
     news = {c["id"]: c for c in job["news"]}
-    for wanted in plan.get("sources") or []:
+    # Original sources first: without one the point cannot be printed at all.
+    for wanted in (plan.get("sources") or [])[:2]:
         key = str(wanted.get("id")) if isinstance(wanted, dict) else ""
         if key not in news or news[key]["link"]:
             continue
@@ -296,6 +300,11 @@ def gather(job: dict, plan: dict, lookups: Lookups) -> list[dict]:
                 extra.append({"id": key, "url": hit["url"], "primary": True,
                               "text": lookups.page(hit["url"]) or hit["text"]})
                 break
+    for query in [q for q in plan.get("queries") or [] if isinstance(q, str)][:2]:
+        for hit in lookups.search(query)[:6]:
+            if hit["url"] not in seen:
+                seen.add(hit["url"])
+                extra.append({"id": f"x{len(seen)}", "url": hit["url"], "text": hit["text"]})
     for key in [str(k) for k in plan.get("pages") or []][:MAX_PAGES]:
         link = news.get(key, {}).get("link")
         text = lookups.page(link) if link else ""
@@ -344,6 +353,8 @@ def second_reading(job: dict, extra: list, written: dict, ask) -> tuple[dict, li
     add("summary", "voices", flow.get("summary"), traders)
     for i, p in enumerate(flow.get("positions") or []):
         add("positions", i, p.get("text"), sources.get(str(p.get("id"))))
+    take = flow.get("take") or {}
+    add("take", "voices", take.get("text"), sources.get(str(take.get("id"))))
     for i, note in enumerate(written.get("watch") or []):
         add("watch", i, note.get("note"), agenda)
     follow = written.get("followup") or {}
@@ -399,7 +410,11 @@ def apply(written: dict, refused: dict) -> dict:
     out["voices"] = {
         "summary": refused.get(("summary", "voices"), summary) or "",
         "positions": each("positions", flow.get("positions"), field("text")),
+        "take": flow.get("take") or {},
     }
+    if ("take", "voices") in refused:
+        text = refused[("take", "voices")]
+        out["voices"]["take"] = {**flow["take"], "text": text} if text else {}
     if ("followup", "text") in refused:
         text = refused[("followup", "text")]
         out["followup"] = {**written["followup"], "text": text} if text else {}
