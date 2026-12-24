@@ -953,12 +953,12 @@ def test_balanced_keeps_late_news_of_a_quiet_channel(path):
 @pytest.mark.parametrize("others, offered", [
     ([], None),
     ([("-1002", BRIDGE_2)], BRIDGE_2),
-    ([("-1002", BRIDGE)], None),  # the same wording is the same origin
+    ([("-1002", BRIDGE)], None),  # a later copy is the same origin
     ([("-1002", "via @open_wire: " + BRIDGE_2)], None),
     ([("-1003", BRIDGE_2)], None),  # flagged too, so it confirms nothing
 ])
 def test_a_flagged_source_needs_an_independent_second_one(path, others, offered):
-    seeded(path, ("-1001", BRIDGE + " https://example.org/1"),
+    seeded(path, ("-1001", BRIDGE + " https://example.org/1", 30),
            *[(source, f"{text} https://example.org/{n}") for n, (source, text)
              in enumerate(others, 2)])
     config = copy.deepcopy(CONFIG)
@@ -986,3 +986,33 @@ def test_a_repost_that_stands_alone_confirms_nothing(path):
     conn = duckdb.connect(path)
     assert not newsletter.candidates(conn, config, NOW)
     conn.close()
+
+
+def offered_with_a_flagged_wire(path):
+    config = copy.deepcopy(CONFIG)
+    by_id = {c["channel_id"]: c for c in config["groups"]["world"]["channels"]}
+    by_id[-1001].update(needs_confirmation=True, username="open_wire")
+    conn = duckdb.connect(path)
+    found = list(newsletter.candidates(conn, config, NOW).values())
+    conn.close()
+    return found
+
+
+def test_a_flagged_source_cannot_take_away_what_was_there_before_it(path):
+    seeded(path, ("-1002", BRIDGE + " https://example.org/2", 30),
+           ("-1001", BRIDGE + " https://example.org/1", 20),
+           ("-1004", BRIDGE + " https://example.org/4", 10))
+    (story,) = offered_with_a_flagged_wire(path)
+    assert story["links"] == ["https://example.org/2"]  # not the later copy
+
+
+def test_the_publisher_a_flagged_source_links_to_confirms_it(path):
+    seeded(path, ("-1001", BRIDGE + " https://example.org/news", 30),
+           ("src:paper", BRIDGE, 10, "world", "https://example.org/news"))
+    (story,) = offered_with_a_flagged_wire(path)
+    assert story["links"] == ["https://example.org/news"] and story["name"] == "name src:paper"
+
+
+def test_a_feed_the_flagged_source_does_not_link_to_stays_a_later_copy(path):
+    seeded(path, ("-1001", BRIDGE, 30), ("src:paper", BRIDGE, 10, "world", "https://example.org/a"))
+    assert not offered_with_a_flagged_wire(path)

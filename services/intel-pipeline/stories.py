@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta
+from urllib.parse import urlsplit
 
 import hubconfig
 import processor
@@ -124,10 +125,12 @@ def unconfirmed_sources(config: dict) -> dict[str, set[str]]:
 def confirmed(story: dict, marked: dict[str, set[str]], ignored: set[str]) -> dict | None:
     """The story without what rests on a source that needs confirmation.
 
-    A story such a source takes part in, or is named in, stays only when a message
-    of another origin tells it too; only those messages are kept, while the story keeps its number of
-    origins. A repost, a copy, a mention of the flagged source and anything from
-    ``ignored`` confirm nothing.
+    A story such a source takes part in, or is named in, stays only when the fact
+    does not rest on it alone; only the messages that show that are kept, while the
+    story keeps its number of origins. Confirming are a message of another origin,
+    one of the same origin that was there no later than the flagged source, and the
+    item of a feed whose publisher the flagged source links to. A later copy, a
+    message that names the flagged source and anything from ``ignored`` are not.
     """
     messages = story["messages"]
     names = set().union(*marked.values()) if marked else set()
@@ -136,10 +139,28 @@ def confirmed(story: dict, marked: dict[str, set[str]], ignored: set[str]) -> di
     if not any(flagged):
         return story
     groups = textmatch.origin_groups(messages)
-    theirs = {group for group, of_theirs in zip(groups, flagged) if of_theirs}
-    kept = [m for m, group in zip(messages, groups)
-            if group not in theirs and m["source_id"] not in ignored]
+    first: dict[int, datetime] = {}
+    linked: dict[int, set[str]] = {}
+    for message, group, of_theirs in zip(messages, groups, flagged):
+        if of_theirs:
+            first[group] = min(first.get(group, message["at"]), message["at"])
+        if message["source_id"] in marked:
+            linked.setdefault(group, set()).update(
+                map(_publisher, textmatch.external_links(message["text"])))
+
+    def stands(message: dict, group: int) -> bool:
+        if group not in first or message["at"] <= first[group]:
+            return True
+        return (message["source_id"].startswith("src:") and bool(message["url"])
+                and _publisher(message["url"]) in linked.get(group, ()))
+
+    kept = [m for m, group, of_theirs in zip(messages, groups, flagged)
+            if not of_theirs and m["source_id"] not in ignored and stands(m, group)]
     return {**_told_by(story, kept), "origins": story["origins"]} if kept else None
+
+
+def _publisher(url: str) -> str:
+    return (urlsplit(textmatch.canonical_url(url)).hostname or "").removeprefix("www.")
 
 
 def single_sources(config: dict) -> set[str]:
