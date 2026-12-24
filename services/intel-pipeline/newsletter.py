@@ -411,18 +411,41 @@ def send(conn_factory, config: dict, delivery, edition: str | None = None,
             doc = document(conn, config, key, {k: found[k] for k in
                            ("summary", "points", "mood", "insights")}, market, now)
             rich, plain = brief.render(doc, rich=True), brief.render(doc, rich=False)
+        finally:
+            conn.close()
+    status, message_id = deliver(conn_factory, key, now, rich,
+                                 [p["story_id"] for p in found["points"]], delivery,
+                                 lambda: delivery.send_rich(rich, plain, silent=True))
+    if status != "sent":
+        return {**found, "status": status}
+    with storage.LOCK:
+        conn = conn_factory()
+        try:
+            conn.execute("INSERT OR REPLACE INTO hub_state VALUES (?, ?)",
+                         (ATTENTION, json.dumps(dict(brief.attention(conn, config, now)))))
+        finally:
+            conn.close()
+    return {**found, "status": "sent", "sent": True, "text": rich, "sent_at": str(now),
+            "message_id": message_id}
+
+
+def deliver(conn_factory, key: str, now: datetime, body: str, story_ids: list, delivery,
+            transmit) -> tuple[str, int | None]:
+    """Claim the edition, send it once; (status, message id)."""
+    with storage.LOCK:
+        conn = conn_factory()
+        try:
             claimed = conn.execute(
                 f"SELECT chat_message_id FROM newsletters WHERE day = ? AND {DELIVERED}",
                 (key,)).fetchone()
             if claimed:
-                status = "already_sent" if claimed[0] is not None else "send_unknown"
-                return {**found, "status": status}
+                return ("already_sent" if claimed[0] is not None else "send_unknown"), claimed[0]
             # Claimed before sending, so a second run cannot send it again.
             conn.execute("INSERT OR REPLACE INTO newsletters VALUES (?, ?, NULL, 'daily', ?, ?)",
-                         (key, now, rich, json.dumps([p["story_id"] for p in found["points"]])))
+                         (key, now, body, json.dumps(story_ids)))
         finally:
             conn.close()
-    message_id = delivery.send_rich(rich, plain, silent=True)
+    message_id = transmit()
     with storage.LOCK:
         conn = conn_factory()
         try:
@@ -430,14 +453,11 @@ def send(conn_factory, config: dict, delivery, edition: str | None = None,
                 # The claim goes only when the message certainly did not arrive; a second
                 # send after a time-out could deliver the same bulletin twice.
                 if not getattr(getattr(delivery, "api", None), "refused", False):
-                    return {**found, "status": "send_unknown"}
+                    return "send_unknown", None
                 conn.execute("DELETE FROM newsletters WHERE day = ?", (key,))
-                return {**found, "status": "send_failed"}
+                return "send_failed", None
             conn.execute("UPDATE newsletters SET chat_message_id = ? WHERE day = ?",
                          (message_id, key))
-            conn.execute("INSERT OR REPLACE INTO hub_state VALUES (?, ?)",
-                         (ATTENTION, json.dumps(dict(brief.attention(conn, config, now)))))
         finally:
             conn.close()
-    return {**found, "status": "sent", "sent": True, "text": rich, "sent_at": str(now),
-            "message_id": message_id}
+    return "sent", message_id

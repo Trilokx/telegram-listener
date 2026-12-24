@@ -100,6 +100,60 @@ INTEL_API_TOKEN=... python3 scripts/search_news.py rate decision --dagen 7
 INTEL_API_TOKEN=... python3 scripts/search_news.py --van 2026-01-01 --tot 2026-01-31 outage
 ```
 
+## Fixed morning layout
+
+Off unless `hub.morning.enabled`. The morning edition then has a fixed Telegram
+HTML layout: a short lead, one section per domain with a price table where
+configured, a block on what the opinion channels do, and what to watch today.
+
+- **Figures come from code.** Prices and 24-hour changes, funding and open
+  interest, the 10-year yield, prediction-market moves (at least 3 points on a
+  liquid market), message counts, insider filings, market opening hours in the
+  reader's time zone and the agenda. A figure that cannot be had is left out; a
+  yield older than four days too.
+- **The model only words.** Every number in its text has to stand in that
+  sentence's own source, a second reading checks each sentence (a refused one is
+  rewritten once and read again), and links come from the database.
+- **Lookups are bounded.** At most three web searches of posts on X through
+  ScrapeCreators (two are planned), counted against a shared limit of 40 a day,
+  and at most three linked pages, read with an honest User-Agent and only when
+  `robots.txt` allows it. The key is read from `~/.config/last30days/.env`.
+- **Checked before sending.** Allowed tags and nesting, escaping, link names that
+  are not bare domains, at most 3900 characters (items are dropped above 3200).
+- **Voices.** Under eight messages, or without agreement between two channels,
+  the block is one line. `voice_groups` adds groups to the opinion channels.
+- **Fallback.** When anything fails before delivery (switched off, pipeline not
+  updated, model, time, checks, Telegram refusing), the ordinary morning
+  bulletin goes out, once. When delivery is unknown, nothing else is sent.
+- **Time.** The attempt gets 240 seconds; the ordinary bulletin fits after it.
+
+```yaml
+hub:
+  morning:
+    enabled: true
+    order: [world, markets, tech]   # domain keys of hub.brief.domains
+    room: {tech: 4}                 # points per section, default 2
+    guidance: {tech: "Releases that matter to builders."}
+    reader: ""                      # one line about the reader
+    home: {flag: "", name: ""}      # optional country filter
+    labels: {}                      # see services/intel-pipeline/morning.py
+    macro_section: markets
+    perps: {dex: "", symbols: {}}   # perpetuals in the macro table
+    assets: []                      # second table; default now.price_symbols
+    yield_url: null                 # Treasury XML feed, "{month}" = YYYYMM
+    insider_min: 1000000
+    voice_groups: []
+```
+
+Try it without sending anything:
+
+```bash
+INTEL_API_TOKEN=... python3 scripts/editor_host.py --uitgave ochtend \
+  --proef /tmp/preview.html
+```
+
+Switch it off with `enabled: false`; no restart or code change is needed.
+
 ## Signals
 
 `hub.alpha` is off by default. Each entry under `hub.alpha.sources` names an

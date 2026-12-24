@@ -32,6 +32,9 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import morning_edit  # noqa: E402
+
 # Feeds are requested as what this is; a publisher that refuses it stays out.
 USER_AGENT = "news-listener/1.0 (personal feed reader)"
 MAX_FEED_BYTES = 3_000_000
@@ -386,6 +389,12 @@ def daily(args, token: str) -> int:
     failed_feeds = {}
     if not found["sent"]:
         failed_feeds = host_feeds(args.api, token)
+        if args.uitgave == "ochtend" and not found["points"] and not found["insights"]:
+            sent = morning(args, token, failed_feeds)
+            if sent is not None:
+                return sent
+            found = api(args.api, token, f"/newsletter/current?edition={args.uitgave}")
+    if not found["sent"]:
         # A selection that could not be sent earlier today is sent as it is.
         if not found["points"] and not found["insights"]:
             code = choose(args, token)
@@ -413,6 +422,35 @@ def daily(args, token: str) -> int:
     return 0
 
 
+def morning(args, token: str, failed_feeds: dict) -> int | None:
+    """The fixed morning layout; None leaves the ordinary bulletin to go out."""
+    result = morning_edit.attempt(args, token, api, run_claude, command)
+    status = result["status"]
+    if status == "fallback":
+        return None
+    if status not in ("sent", "already_sent"):
+        print("morning: unknown whether it was sent", file=sys.stderr)
+        return SEND_UNKNOWN
+    found = api(args.api, token, "/newsletter/current?edition=ochtend")
+    save(args.out, found, failed_feeds)
+    print(f"{found['day']}: {status}, {len(found['points'])} points, message {found['message_id']}")
+    return 0
+
+
+def preview(args, token: str) -> int:
+    """Compose the morning layout into a file; sends nothing whatever happens."""
+    host_feeds(args.api, token)
+    result = morning_edit.attempt(args, token, api, run_claude, command, dry=True)
+    if result["status"] != "preview":
+        print(f"no preview: {result.get('problems')}", file=sys.stderr)
+        return EDITOR_FAILED
+    target = Path(args.proef).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target.write_text(result["text"] + "\n", encoding="utf-8")
+    print(f"preview: {target}, {result['size']} characters")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--api", default="http://127.0.0.1:8005")
@@ -425,14 +463,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", default=OUT, help="folder for the copy of each newsletter")
     parser.add_argument("--uitgave", required=True, choices=("ochtend", "middag", "avond"),
                         help="edition; each is sent at most once a day")
+    parser.add_argument("--proef", help="write the morning layout to this file and send nothing")
     args = parser.parse_args(argv)
+    if args.proef and args.uitgave != "ochtend":
+        parser.error("--proef is only for the morning edition")
 
     token = read_token(args.env_file)
     if not token:
         print("INTEL_API_TOKEN is not set", file=sys.stderr)
         return NO_TOKEN
     try:
-        return daily(args, token)
+        return preview(args, token) if args.proef else daily(args, token)
     except OSError as exc:
         detail = f"HTTP {exc.code}" if hasattr(exc, "code") else type(exc).__name__
         print(f"pipeline unreachable ({detail})", file=sys.stderr)
