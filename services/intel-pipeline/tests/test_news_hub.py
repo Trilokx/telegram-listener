@@ -1,5 +1,6 @@
 """News hub: sources, newsletter, Now, host feeds, search and the daily command."""
 import base64
+import copy
 import importlib.util
 import sys
 from datetime import datetime, timedelta
@@ -248,7 +249,7 @@ def chosen(path, key="2026-03-04-middag", at=NOW):
     return count
 
 
-def test_each_edition_is_sent_once_and_silently(path):
+def test_each_edition_is_sent_once_and_with_sound(path):
     seeded(path, ("-1001", BRIDGE + " https://example.org/b", 600))
     assert chosen(path) == 1
     conn = duckdb.connect(path)
@@ -264,7 +265,7 @@ def test_each_edition_is_sent_once_and_silently(path):
     assert (first["status"], again["status"]) == ("sent", "already_sent")
     assert again["text"] == first["text"] and again["points"][0]["what"] == "Edited sentence"
     (text, silent), = outbox.sent
-    assert silent and "<h2>Midday brief</h2>" in text and "<b>Edited sentence</b>" in text
+    assert not silent and "<h2>Midday brief</h2>" in text and "<b>Edited sentence</b>" in text
     assert '<a href="https://example.org/b">example.org</a>' in text
     assert "Wednesday 4 March" in text and "Investigate: Who pays" in text
     # The next edition starts where this one ended.
@@ -909,3 +910,41 @@ def test_the_next_edition_covers_only_what_came_after_the_last(path):
     conn.execute("INSERT INTO newsletters VALUES ('2026-03-04-ochtend', ?, 1, 'daily', '', '[]')",
                  (NOW - timedelta(minutes=60),))
     assert newsletter.candidates(conn, CONFIG, NOW) == {}
+
+
+BUSY = ["Harbour bridge closes after a ship struck a pillar",
+        "Grain harvest forecast raised after a wet spring",
+        "Rail workers vote to end a week of stoppages",
+        "Central library reopens with a new reading room",
+        "Ferry timetable changes for the winter season",
+        "Museum returns a painting to its former owners"]
+
+
+def test_balanced_keeps_late_news_of_a_quiet_channel(path):
+    seeded(path, *[("-1001", f"{text} https://example.org/{n}", 300 - n * 10)
+                   for n, text in enumerate(BUSY)],
+           ("-1002", "Mountain pass shut by an early snowfall https://example.org/pass", 2))
+    config = copy.deepcopy(CONFIG)
+    config["hub"]["newsletter"] = {"candidates_per_domain": 3}
+
+    def offered(conn):
+        return [c["text"].split(" http")[0] for c in
+                newsletter.editor_job(conn, config, "middag", NOW)["candidates"]]
+
+    conn = duckdb.connect(path)
+    conn.execute("INSERT INTO source_weights (source_id, weight) VALUES ('-1001', 2.0)")
+    assert offered(conn) == BUSY[::-1][:3]  # off: the highest score fills the cap
+    config["hub"]["newsletter"]["balanced"] = True
+    found = offered(conn)
+    assert "Mountain pass shut by an early snowfall" in found and BUSY[-1] in found
+    assert found[-1] == "Mountain pass shut by an early snowfall"  # read in the usual order
+    picked = newsletter.editor_job(conn, config, "middag", NOW)["candidates"][0]["id"]
+    # More news arrives while the editor writes; its choice still counts.
+    for n in range(3):
+        add(conn, f"-100{n + 3}", f"{BUSY[n]} again, says observer {n} https://example.net/{n}",
+            minutes_ago=-1)
+    processor.dedup_pending(conn, run_id="later")
+    kept = newsletter.accept(conn, config, "2026-03-04-middag",
+                             {"points": [point(picked, "Chosen")]}, NOW + timedelta(minutes=2))
+    conn.close()
+    assert kept == 1

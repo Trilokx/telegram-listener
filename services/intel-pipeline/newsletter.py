@@ -26,6 +26,7 @@ log = logging.getLogger("intel-pipeline.newsletter")
 VARIANT = "personal"
 EDITIONS = ("ochtend", "middag", "avond")
 ATTENTION = "attention:previous"
+HANDED_OUT = "editor:job"  # when the editor got its candidates
 FULL_CHARS = 20_000
 IMPORTANCE = ("hoog", "normaal")
 MAX_WHAT, MAX_WHY, MAX_SUMMARY, MAX_LINE = 160, 220, 240, 450
@@ -97,8 +98,47 @@ def letters(conn, config: dict, now: datetime) -> list[dict]:
     return found[: spec["letters"]]
 
 
-def candidates(conn, config: dict, now: datetime) -> dict[int, dict]:
-    """Everything the editor may choose from, by id."""
+SLICES = 4  # parts of the period that each source is shared over
+
+
+def _turns(items: list, key) -> list:
+    """One of every group by turns; groups and their items keep the order given."""
+    queues: dict = {}
+    for item in items:
+        queues.setdefault(key(item), []).append(item)
+    return [queue[n] for n in range(max(map(len, queues.values()), default=0))
+            for queue in queues.values() if n < len(queue)]
+
+
+def _spread(found: list[dict]) -> list[dict]:
+    """Take turns between sources, and within a source between the parts of the period,
+    latest first, so neither a busy source nor the early hours crowd anything out."""
+    if not found:
+        return []
+    newest = max(s["last_seen"] for s in found)
+    width = (newest - min(s["last_seen"] for s in found)) / SLICES or timedelta(seconds=1)
+
+    def age(story: dict) -> int:
+        return min(int((newest - story["last_seen"]) / width), SLICES - 1)
+
+    def source(story: dict) -> str:
+        return story["sources"][0] if story["sources"] else ""
+
+    best = sorted(found, key=lambda s: (s["official"], s["origins"], s["last_seen"]),
+                  reverse=True)
+    best.sort(key=age)  # stable: the best first within each part
+    queues: dict[str, list[dict]] = {}
+    for story in best:
+        queues.setdefault(source(story), []).append(story)
+    return _turns([s for queue in queues.values() for s in _turns(queue, age)], source)
+
+
+def candidates(conn, config: dict, now: datetime, balanced: bool = False) -> dict[int, dict]:
+    """Everything the editor may choose from, by id.
+
+    ``balanced``, or the setting of that name: fill the caps by turns between sources
+    and across the period instead of by score.
+    """
     hub = hubconfig.settings(config)
     since = _period_start(conn, now)
     mutes = stories.muted(conn, now)
@@ -107,7 +147,9 @@ def candidates(conn, config: dict, now: datetime) -> dict[int, dict]:
     found: dict[int, dict] = {}
     per_domain: dict[str | None, int] = {}
     per_source: dict[str, int] = {}
-    for story in stories.load(conn, config, since, until=now):
+    loaded = stories.load(conn, config, since, until=now)
+    setting = bool(hub["newsletter"]["balanced"])
+    for story in _spread(loaded) if balanced or setting else loaded:
         # Views are never a fact, nor a second source for one.
         # Nor is anything taken or linked from a source that is no longer followed.
         story = stories.without_sources(story, opinion | {
@@ -146,6 +188,9 @@ def candidates(conn, config: dict, now: datetime) -> dict[int, dict]:
             "names": names,
             "origins": story["origins"], "official": story["official"],
         }
+    if setting and not balanced:
+        # Only the choice changes: the editor still reads them in the usual order.
+        found = {s["id"]: found[s["id"]] for s in loaded if s["id"] in found}
     for item in letters(conn, config, now):
         found[item["id"]] = {
             "id": item["id"], "domain": None, "work": item["work"], "links": item["links"],
@@ -176,6 +221,9 @@ def editor_job(conn, config: dict, edition: str | None = None,
                     (key,)).fetchone() or _picks(conn, key):
         return None
     pool = candidates(conn, config, now)
+    if hub["newsletter"]["balanced"]:
+        conn.execute("INSERT OR REPLACE INTO hub_state VALUES (?, ?)",
+                     (HANDED_OUT, json.dumps({"day": key, "at": now.isoformat()})))
     voices = brief.voices(conn, config, now, hub["brief"]["voice_hours"])
     if not pool and not voices:
         return None
@@ -315,7 +363,14 @@ def accept(conn, config: dict, key: str, picks: dict, now: datetime | None = Non
     date, _, edition = key.rpartition("-")
     if edition not in EDITIONS or key_of(now, hub, edition) != key:
         raise ValueError("unknown bulletin")
-    kept = validate(conn, config, picks, now)
+    at = now
+    if hub["newsletter"]["balanced"]:
+        # News that arrived while the editor was writing would shift the choice.
+        row = conn.execute("SELECT value FROM hub_state WHERE key = ?", (HANDED_OUT,)).fetchone()
+        stored = json.loads(row[0]) if row else {}
+        if stored.get("day") == key:
+            at = datetime.fromisoformat(stored["at"])
+    kept = validate(conn, config, picks, at)
     count = len(kept["points"]) + len(kept["insights"])
     if count:
         conn.execute("INSERT OR REPLACE INTO editor_picks VALUES (?, ?, ?, ?)",
@@ -415,7 +470,7 @@ def send(conn_factory, config: dict, delivery, edition: str | None = None,
             conn.close()
     status, message_id = deliver(conn_factory, key, now, rich,
                                  [p["story_id"] for p in found["points"]], delivery,
-                                 lambda: delivery.send_rich(rich, plain, silent=True))
+                                 lambda: delivery.send_rich(rich, plain, silent=False))
     if status != "sent":
         return {**found, "status": status}
     with storage.LOCK:

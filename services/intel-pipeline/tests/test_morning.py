@@ -3,7 +3,7 @@ import copy
 import importlib.util
 import io
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -599,6 +599,12 @@ def test_the_preview_never_sends(monkeypatch, tmp_path):
     assert code == 3 and not any("send" in p for p, _ in paths)
 
 
+def post(hours_ago):
+    """A post number that says it was sent this long ago."""
+    millis = int((__import__("time").time() - hours_ago * 3600) * 1000)
+    return (millis - 1_288_834_974_657) << 22
+
+
 def test_searches_are_capped_per_bulletin_and_per_day(tmp_path):
     edit = script("morning_edit")
     key = tmp_path / "key"
@@ -608,7 +614,7 @@ def test_searches_are_capped_per_bulletin_and_per_day(tmp_path):
     def opener(request, timeout):
         asked.append(request.full_url)
         return io.BytesIO(json.dumps({"credits_charged": 1, "results": [
-            {"url": "https://x.com/a/status/1", "title": "t", "description": "d"},
+            {"url": f"https://x.com/a/status/{post(1)}", "title": "t", "description": "d"},
             {"url": "https://example.org/", "title": "t", "description": "d"}]}).encode())
 
     lookups = edit.Lookups(str(key), str(tmp_path / "count.json"), opener)
@@ -660,3 +666,144 @@ def test_a_section_without_its_point_gets_the_next_candidate():
     assert "\"builder\" true" in asked[0]
     text, _ = morning.compose(found, {**written(), "bullets": filled["bullets"]}, CONFIG)
     assert text.index("Repo") < text.index("Model")
+
+
+def test_a_busy_source_takes_turns_with_the_others():
+    at = datetime(2026, 3, 4, 12)
+    stories_ = [{"sources": ["busy"], "official": False, "origins": 1, "n": i,
+                 "last_seen": at + timedelta(minutes=i)} for i in range(10)]
+    stories_ += [{"sources": ["calm"], "official": False, "origins": 1, "n": 99, "last_seen": at}]
+    order = [s["n"] for s in newsletter._spread(stories_)]
+    # The newest of the busy source, then the other source, then an earlier part of the period.
+    assert order[:3] == [9, 99, 6]
+    messages = [{"person": "busy", "n": i} for i in range(50)] + [{"person": "calm", "n": 99}]
+    assert [m["n"] for m in morning._fair(messages, 3)] == [48, 49, 99]
+
+
+def test_only_large_or_shared_theses_count_and_say_how_they_stand():
+    spec = {**morning.settings(CONFIG), "theses": {"sources": ["-9"]}}
+
+    def thesis(coin, handle, value, pct="-23.31"):
+        return ("-9", "Board", f"${coin} thesis Name ({'@' + handle}) Strong story Position: "
+                f"${value} Unrealized PnL: -$1.00 ({pct}%) Market cap: $1M", None, "1", None)
+
+    rows = [thesis("BIG", "a", "229,000.00", "12.4"), thesis("SMALL", "b", "900.00"),
+            thesis("PAIR", "c", "500.00"), thesis("PAIR", "d", "700.00"),
+            thesis("SOLO", "e", "500.00"), thesis("SOLO", "e", "600.00"),
+            ("-9", "Board", "$BIG buy somebody Cost: $5", None, "2", None),
+            ("-8", "Other", "An ordinary message", None, "3", None)]
+    kept = [row[2] for row in morning.theses(rows, spec, True)]
+    assert [t.split()[0] for t in kept] == ["$BIG", "$PAIR", "$PAIR", "An"]
+    assert "position $229 k, +12% open" in kept[0] and "-23% open" in kept[1]
+
+
+def test_searches_on_x_keep_to_the_accounts_and_to_the_last_day(tmp_path):
+    edit = script("morning_edit")
+    key = tmp_path / "key"
+    key.write_text("SCRAPECREATORS_API_KEY=synthetic\n")
+    asked = []
+
+    def opener(request, timeout):
+        asked.append(request.full_url)
+        links = [f"https://x.com/alpha/status/{post(2)}", f"https://x.com/alpha/status/{post(30)}",
+                 f"https://x.com/other/status/{post(1)}", "https://x.com/alpha"]
+        return io.BytesIO(json.dumps({"results": [{"url": u} for u in links]}).encode())
+
+    lookups = edit.Lookups(str(key), str(tmp_path / "count.json"), opener)
+    found = job(x_accounts=[["alpha", "beta"]])
+    extra = edit.gather(found, {"queries": ["ignored", "also"], "pages": [], "sources": []},
+                        lookups)
+    assert len(asked) == 1 and "site%3Ax.com%2Falpha+OR+site%3Ax.com%2Fbeta" in asked[0]
+    assert [e["url"].split("/")[3] for e in extra] == ["alpha"]
+
+
+def test_a_headline_is_only_printed_in_the_readers_script():
+    assert morning.latin("Harbour bridge closed") and not morning.latin("新加坡居民资料疑遭访问")
+
+
+def test_the_tally_counts_sources_of_points_and_linked_messages():
+    import hub
+    conn = duckdb.connect()
+    migrate(conn)
+    config = {"groups": {"g": {"channels": [{"channel_id": -1, "name": "One", "username": "one"},
+                                            {"channel_id": -2, "name": "Two"}]}}}
+    conn.execute("INSERT INTO newsletters VALUES (?, ?, 5, 'daily', ?, '[]')",
+                 (f"{hubconfig.utcnow():%Y-%m-%d}-ochtend", hubconfig.utcnow(),
+                  '<a href="https://t.me/one/4">post</a>'))
+    found = hub.source_tally(conn, config, 7)
+    assert found["bulletins"] == 1
+    assert [(s["name"], s["bulletins"]) for s in found["sources"]] == [("One", 1), ("Two", 0)]
+
+
+def test_trimming_keeps_what_the_desk_read_leans_on():
+    stories_ = [{**news(i, "A long story"), "domain": d} for i, d in
+                enumerate(["world", "world", "world", "markets", "tech"], 1)]
+    config = copy.deepcopy(CONFIG)
+    config["hub"]["morning"]["room"] = {"world": 3, "tech": 3}
+    draft = written(
+        desk=[{"text": "A calm day.", "refs": ["2"]}],
+        bullets=[{"section": n["domain"], "id": n["id"], "title": "Title " * 15,
+                  "text": "word " * 52, "builder": False} for n in stories_],
+        polymarket=[], followup={})
+    watch = [{"n": i, "day": "Today", "text": "agenda " * 40, "url": None, "name": None}
+             for i in range(1, 7)]
+    text, used = morning.compose(job(news=stories_, watch=watch), draft, config)
+    ids = [s["id"] for s in used]
+    assert "A calm day." in text and "1" in ids and "2" in ids and "3" not in ids
+
+
+def test_a_public_channel_of_the_list_is_a_source_of_last_resort():
+    config = {"groups": {"a": {"channels": [{"channel_id": -1001, "username": "openwire"},
+                                            {"channel_id": -1002}]}}}
+    post = "https://t.me/openwire/7"
+    assert morning.channel_post({post: "Open Wire"}, config) == (post, "Open Wire")
+    for closed in ("https://t.me/c/1002/7", "https://t.me/stranger/7", "https://t.me/openwire"):
+        assert morning.channel_post({closed: "x"}, config) is None
+
+
+def test_a_channel_point_says_who_reports_it_and_a_web_source_wins():
+    relayed = {**news(1, "A claim"), "domain": "world", "link": "https://t.me/openwire/7",
+               "says": "Open Wire", "name": "Open Wire"}
+    others = [{**news(i, "Other"), "domain": d} for i, d in ((2, "markets"), (3, "tech"))]
+    draft = written(
+        desk=[{"text": "A calm day.", "refs": ["1"]}],
+        bullets=[{"section": n["domain"], "id": n["id"], "title": "Title", "text": "Something",
+                  "builder": False} for n in [relayed, *others]],
+        polymarket=[], followup={"id": "1", "text": "Watch this"})
+    text, _ = morning.compose(job(news=[relayed, *others]), draft, CONFIG)
+    who = "According to the Telegram channel Open Wire: "
+    assert f"{who}Something" in text and f"{who}Watch this" in text
+    assert '<a href="https://t.me/openwire/7">post</a>' in text
+    found = morning.items_of({"news": [relayed], "trusted": ["reuters.com"]}, [
+        {"id": "1", "url": "https://www.reuters.com/a", "primary": True, "text": "Original"}])
+    assert "says" not in found["1"] and found["1"]["link"] == "https://www.reuters.com/a"
+
+
+def test_a_summary_never_stands_without_positions():
+    trench = {"count": 40, "high": True,
+              "messages": [{"id": "v1", "person": "Desk", "text": "Long coins", "link": None}]}
+    flow = {"summary": "Signals differ.", "positions": []}
+    text, _ = morning.compose(job(voices=trench), written(voices=flow), CONFIG)
+    assert "Signals differ" not in text
+
+
+def test_a_follow_line_on_printed_news_goes_before_any_point():
+    stories_ = [{**news(i, "A long story"), "domain": d} for i, d in
+                enumerate(["world", "world", "markets", "tech", "tech", "tech"], 1)]
+    config = copy.deepcopy(CONFIG)
+    config["hub"]["morning"]["room"] = {"world": 2, "tech": 3}
+    draft = written(
+        desk=[{"text": "A calm day.", "refs": ["1"]}],
+        bullets=[{"section": n["domain"], "id": n["id"], "title": "Title " * 12,
+                  "text": "word " * 45, "builder": n["id"] in ("4", "5")} for n in stories_],
+        polymarket=[], followup={"id": "1", "text": "Watch this " * 14})
+
+    def made(length):
+        watch = [{"n": 1, "day": "Today", "text": "a" * length, "url": None, "name": None}]
+        return morning.compose(job(news=stories_, watch=watch), draft, config)
+
+    # The longest agenda line with which everything but the follow line still fits.
+    length = next(n for n in range(2000, 0, -10) if len(made(n)[1]) == 6)
+    text, used = made(length)
+    assert "Watch this" not in text
+    assert {"1", "2", "3", "4", "5", "6"} == {s["id"] for s in used}

@@ -581,6 +581,11 @@ def hub_newsletter():
     return _read(query)
 
 
+@app.get("/hub/source-tally", dependencies=[Depends(require_auth)])
+def hub_source_tally(days: int = 7):
+    return _read(lambda conn, config: hub.source_tally(conn, config, max(1, min(days, 90))))
+
+
 @app.get("/hub/alerts", dependencies=[Depends(require_auth)])
 def hub_alerts(limit: int = 100):
     """The Now shadow log: what would have been reported, and what was rejected."""
