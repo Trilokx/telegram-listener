@@ -16,7 +16,8 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app/ ./app/
-RUN mkdir -p /app/data/sessions && chown -R app:app /app
+# The container may run as another user and the checkout may be private (umask 077).
+RUN mkdir -p /app/data/sessions && chown -R app:app /app && chmod -R a+rX /app/app
 
 USER 10001:10001
 

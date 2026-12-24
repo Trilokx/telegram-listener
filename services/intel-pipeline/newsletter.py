@@ -97,8 +97,21 @@ def letters(conn, config: dict, now: datetime) -> list[dict]:
     return found[: spec["letters"]]
 
 
-def candidates(conn, config: dict, now: datetime) -> dict[int, dict]:
-    """Everything the editor may choose from, by id."""
+def _spread(found: list[dict]) -> list[dict]:
+    """Take turns between sources, the best of each first, so a busy one crowds nothing out."""
+    queues: dict[str, list[dict]] = {}
+    for story in sorted(found, key=lambda s: (s["official"], s["origins"], s["last_seen"]),
+                        reverse=True):
+        queues.setdefault(story["sources"][0] if story["sources"] else "", []).append(story)
+    return [queue[n] for n in range(max(map(len, queues.values()), default=0))
+            for queue in queues.values() if n < len(queue)]
+
+
+def candidates(conn, config: dict, now: datetime, balanced: bool = False) -> dict[int, dict]:
+    """Everything the editor may choose from, by id.
+
+    ``balanced``: fill the caps by turns between sources instead of oldest first.
+    """
     hub = hubconfig.settings(config)
     since = _period_start(conn, now)
     mutes = stories.muted(conn, now)
@@ -107,7 +120,8 @@ def candidates(conn, config: dict, now: datetime) -> dict[int, dict]:
     found: dict[int, dict] = {}
     per_domain: dict[str | None, int] = {}
     per_source: dict[str, int] = {}
-    for story in stories.load(conn, config, since, until=now):
+    loaded = stories.load(conn, config, since, until=now)
+    for story in _spread(loaded) if balanced else loaded:
         # Views are never a fact, nor a second source for one.
         # Nor is anything taken or linked from a source that is no longer followed.
         story = stories.without_sources(story, opinion | {
@@ -415,7 +429,7 @@ def send(conn_factory, config: dict, delivery, edition: str | None = None,
             conn.close()
     status, message_id = deliver(conn_factory, key, now, rich,
                                  [p["story_id"] for p in found["points"]], delivery,
-                                 lambda: delivery.send_rich(rich, plain, silent=True))
+                                 lambda: delivery.send_rich(rich, plain, silent=False))
     if status != "sent":
         return {**found, "status": status}
     with storage.LOCK:

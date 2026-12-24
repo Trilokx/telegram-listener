@@ -5,7 +5,9 @@ Everything is stored silently. Only the daily newsletter and, when switched on,
 """
 from __future__ import annotations
 
+import json
 import logging
+import re
 from datetime import datetime, timedelta
 
 import alerts
@@ -140,6 +142,36 @@ def morning_job() -> dict | None:
 def send_morning(written: dict, extra: list, dry: bool) -> dict:
     return morning.send(briefing.get_db, config(), bot.delivery_from_env(), written, extra,
                         dry=dry)
+
+
+def source_tally(conn, config: dict, days: int) -> dict:
+    """In how many sent bulletins each source was used: by a point or by a linked message."""
+    channels = {str(c["channel_id"]): c for g in (config.get("groups") or {}).values()
+                for c in (g or {}).get("channels") or []}
+    usernames = {str(c["username"]).lower(): cid for cid, c in channels.items() if c.get("username")}
+    names = {cid: c.get("name") or cid for cid, c in channels.items()}
+    names |= {f"src:{s['key']}": s.get("name") or s["key"] for s in config.get("sources") or []}
+    since = (hubconfig.utcnow() - timedelta(days=days)).strftime("%Y-%m-%d")
+    used: dict[str, int] = {}
+    bulletins = conn.execute(
+        "SELECT story_ids, body FROM newsletters WHERE day >= ? AND chat_message_id IS NOT NULL",
+        (since,)).fetchall()
+    for raw, body in bulletins:
+        ids = [int(i) for i in json.loads(raw or "[]") if int(i) > 0]
+        seen = set()
+        if ids:
+            seen = {str(row[0]) for row in conn.execute(
+                f"""SELECT DISTINCT m.source_id FROM story_events se
+                    JOIN messages m ON m.id = se.msg_id
+                    WHERE se.story_id IN ({', '.join('?' * len(ids))})""", ids).fetchall()}
+        seen |= {usernames[u.lower()] for u in re.findall(r"https://t\.me/(\w+)/\d+", body or "")
+                 if u.lower() in usernames}
+        for source in seen:
+            used[source] = used.get(source, 0) + 1
+    return {"days": days, "bulletins": len(bulletins),
+            "sources": [{"source_id": key, "name": name, "bulletins": used.get(key, 0)}
+                        for key, name in sorted(names.items(),
+                                                key=lambda x: (-used.get(x[0], 0), x[1]))]}
 
 
 def send_newsletter(edition: str | None = None) -> dict:

@@ -80,6 +80,11 @@ def settings(config: dict) -> dict:
         "builder_section": "tech",
         # Theme names that read differently here than in the other editions.
         "theme_names": {},
+        # {"sources": [ids], "min_value": 100000, "min_traders": 2}: from these
+        # channels only a large position's reasoning, or a coin several share, counts.
+        "theses": {},
+        # Lists of accounts on X that the two searches are limited to.
+        "x_accounts": [],
         # English outcome names of prediction markets and what to print instead.
         "words": {},
         # Further domains accepted as a primary source.
@@ -462,6 +467,58 @@ def moved_markets(conn, config: dict, now: datetime, limit: int = 12) -> list[di
     return found[:limit]
 
 
+THESIS = re.compile(
+    r"\$(?P<coin>\S+) thesis\s+(?P<trader>.+?) \(@(?P<handle>[^)\s]+)\)\s*(?P<text>.*?)\s*"
+    r"Position: \$(?P<value>[\d,.]+)\s*(?:Unrealized PnL: (?P<pnl>\S+) \((?P<pct>[^)]*)%\))?",
+    re.S)
+
+
+def theses(rows: list, spec: dict, comma: bool) -> list:
+    """``rows`` with the reasoning channels reduced to what passes the threshold.
+
+    Buys and sells without reasoning go; a kept post is retold with its position in
+    short figures, so a sentence can state them.
+    """
+    rule = spec["theses"] or {}
+    ids = {str(i) for i in rule.get("sources") or []}
+    found, coins = {}, {}
+    for n, row in enumerate(rows):
+        match = str(row[0]) in ids and THESIS.search(row[2] or "")
+        if match:
+            found[n] = match
+            coins.setdefault(match["coin"].upper(), set()).add(match["handle"])
+    kept = []
+    for n, row in enumerate(rows):
+        if str(row[0]) not in ids:
+            kept.append(row)
+            continue
+        match = found.get(n)
+        if not match:
+            continue
+        value = float(match["value"].replace(",", ""))
+        if (value < rule.get("min_value", 100_000)
+                and len(coins[match["coin"].upper()]) < rule.get("min_traders", 2)):
+            continue
+        stand = ""
+        if match["pct"]:
+            stand = f", {'+' if float(match['pct'].replace(',', '')) > 0 else ''}" + _fmt(
+                float(match["pct"].replace(",", "")), 0, comma) + "% open"
+        text = (f"${match['coin']} thesis by {match['trader']} (position "
+                f"{_money(value, spec['labels'], comma)}{stand}): {match['text']}")
+        kept.append((row[0], row[1], text, *row[3:]))
+    return kept
+
+
+def _fair(messages: list[dict], limit: int) -> list[dict]:
+    """At most ``limit``, the newest of each sender by turns, in the order sent."""
+    queues: dict[str, list[int]] = {}
+    for n in range(len(messages) - 1, -1, -1):
+        queues.setdefault(messages[n]["person"], []).append(n)
+    turns = [queue[i] for i in range(max(map(len, queues.values()), default=0))
+             for queue in queues.values() if i < len(queue)]
+    return [messages[n] for n in sorted(turns[:limit])]
+
+
 def voices(conn, config: dict, now: datetime) -> dict:
     """What the opinion channels sent in the last day, and whether it is a signal."""
     spec = settings(config)
@@ -478,6 +535,7 @@ def voices(conn, config: dict, now: datetime) -> dict:
                   AND published_at > ? AND published_at <= ? ORDER BY published_at""",
             (*sorted(ids), now - timedelta(hours=24), now),
         ).fetchall()
+    rows = theses(rows, spec, hubconfig.settings(config)["brief"]["decimal_comma"])
     seen, messages, symbols, high = set(), [], {}, False
     for source_id, name, text, confidence, message_hash, url in rows:
         words = " ".join(textmatch.URL_RE.sub("", text or "").split())
@@ -493,7 +551,7 @@ def voices(conn, config: dict, now: datetime) -> dict:
         messages.append({"person": name, "text": words[:500],
                          "link": None if private(link) else link})
     high = high or any(len(found) >= 2 for found in symbols.values())
-    messages = [{"id": f"v{n}", **m} for n, m in enumerate(messages[-60:], 1)]
+    messages = [{"id": f"v{n}", **m} for n, m in enumerate(_fair(messages, 60), 1)]
     return {"count": len(seen), "high": high, "messages": messages}
 
 
@@ -611,7 +669,7 @@ def job(conn, config: dict, now: datetime | None = None, fetch=brief._get,
                     (key,)).fetchone():
         return None
     news = []
-    for item in newsletter.candidates(conn, config, now).values():
+    for item in newsletter.candidates(conn, config, now, balanced=True).values():
         if item["domain"] == "alpha":
             continue
         link = best_link(item["links"])
@@ -636,7 +694,7 @@ def job(conn, config: dict, now: datetime | None = None, fetch=brief._get,
         "insider": insider_line(conn, config, now),
         "watch": watch_lines(conn, config, now, brief.earnings(config)),
         "figures": figures(config, now, fetch, fetch_text) if market is None else market,
-        "home": spec["home"],
+        "home": spec["home"], "x_accounts": spec["x_accounts"],
         "already_reported": newsletter._already_reported(conn, now),
     }
     conn.execute("INSERT OR REPLACE INTO hub_state VALUES (?, ?)",
@@ -661,6 +719,11 @@ def _clean(value, limit: int) -> str:
 def _sentence_body(value, limit: int) -> str:
     """Model text that a source link follows, so without its closing period."""
     return _clean(value, limit).rstrip(" .")
+
+
+def latin(text: str) -> bool:
+    letters = [c for c in text if c.isalpha()]
+    return bool(letters) and sum(c < "\u0250" for c in letters) >= 0.7 * len(letters)
 
 
 def extra_sources(extra) -> dict[str, dict]:
@@ -749,7 +812,9 @@ def compose(job_: dict, written: dict, config: dict, extra=None) -> tuple[str, l
     # A required section without a point shows the best source's own headline.
     for section in job_.get("required", []):
         if section in bullets and not bullets[section]:
-            spare = [n for n in job_["news"] if n["domain"] == section and citable(n["link"])]
+            # Its own words are printed, so only text in the reader's script.
+            spare = [n for n in job_["news"] if n["domain"] == section and citable(n["link"])
+                     and latin(n["text"])]
             if spare:
                 source = max(spare, key=lambda n: (n.get("official", False), n.get("origins") or 0))
                 used.append(source)
@@ -1070,7 +1135,7 @@ def send(conn_factory, config: dict, delivery, written: dict, extra=None,
     story_ids = [int(s["id"]) for s in used if s["id"].lstrip("-").isdigit()]
     status, message_id = newsletter.deliver(
         conn_factory, key, now, text, story_ids, delivery,
-        lambda: delivery.send_html(text, silent=True))
+        lambda: delivery.send_html(text, silent=False))
     if status == "sent":
         picks = {"summary": "", "mood": "", "insights": [], "points": [
             {"story_id": int(s["id"]) if s["id"].lstrip("-").isdigit() else 0, "domain": "",

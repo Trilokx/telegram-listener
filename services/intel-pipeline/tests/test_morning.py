@@ -599,6 +599,12 @@ def test_the_preview_never_sends(monkeypatch, tmp_path):
     assert code == 3 and not any("send" in p for p, _ in paths)
 
 
+def post(hours_ago):
+    """A post number that says it was sent this long ago."""
+    millis = int((__import__("time").time() - hours_ago * 3600) * 1000)
+    return (millis - 1_288_834_974_657) << 22
+
+
 def test_searches_are_capped_per_bulletin_and_per_day(tmp_path):
     edit = script("morning_edit")
     key = tmp_path / "key"
@@ -608,7 +614,7 @@ def test_searches_are_capped_per_bulletin_and_per_day(tmp_path):
     def opener(request, timeout):
         asked.append(request.full_url)
         return io.BytesIO(json.dumps({"credits_charged": 1, "results": [
-            {"url": "https://x.com/a/status/1", "title": "t", "description": "d"},
+            {"url": f"https://x.com/a/status/{post(1)}", "title": "t", "description": "d"},
             {"url": "https://example.org/", "title": "t", "description": "d"}]}).encode())
 
     lookups = edit.Lookups(str(key), str(tmp_path / "count.json"), opener)
@@ -660,3 +666,68 @@ def test_a_section_without_its_point_gets_the_next_candidate():
     assert "\"builder\" true" in asked[0]
     text, _ = morning.compose(found, {**written(), "bullets": filled["bullets"]}, CONFIG)
     assert text.index("Repo") < text.index("Model")
+
+
+def test_a_busy_source_takes_turns_with_the_others():
+    stories_ = [{"sources": ["busy"], "official": False, "origins": 1, "last_seen": i, "n": i}
+                for i in range(10)]
+    stories_ += [{"sources": ["calm"], "official": False, "origins": 1, "last_seen": 0, "n": 99}]
+    order = [s["n"] for s in newsletter._spread(stories_)]
+    assert order[:3] == [9, 99, 8]
+    messages = [{"person": "busy", "n": i} for i in range(50)] + [{"person": "calm", "n": 99}]
+    assert [m["n"] for m in morning._fair(messages, 3)] == [48, 49, 99]
+
+
+def test_only_large_or_shared_theses_count_and_say_how_they_stand():
+    spec = {**morning.settings(CONFIG), "theses": {"sources": ["-9"]}}
+
+    def thesis(coin, handle, value, pct="-23.31"):
+        return ("-9", "Board", f"${coin} thesis Name ({'@' + handle}) Strong story Position: "
+                f"${value} Unrealized PnL: -$1.00 ({pct}%) Market cap: $1M", None, "1", None)
+
+    rows = [thesis("BIG", "a", "229,000.00", "12.4"), thesis("SMALL", "b", "900.00"),
+            thesis("PAIR", "c", "500.00"), thesis("PAIR", "d", "700.00"),
+            thesis("SOLO", "e", "500.00"), thesis("SOLO", "e", "600.00"),
+            ("-9", "Board", "$BIG buy somebody Cost: $5", None, "2", None),
+            ("-8", "Other", "An ordinary message", None, "3", None)]
+    kept = [row[2] for row in morning.theses(rows, spec, True)]
+    assert [t.split()[0] for t in kept] == ["$BIG", "$PAIR", "$PAIR", "An"]
+    assert "position $229 k, +12% open" in kept[0] and "-23% open" in kept[1]
+
+
+def test_searches_on_x_keep_to_the_accounts_and_to_the_last_day(tmp_path):
+    edit = script("morning_edit")
+    key = tmp_path / "key"
+    key.write_text("SCRAPECREATORS_API_KEY=synthetic\n")
+    asked = []
+
+    def opener(request, timeout):
+        asked.append(request.full_url)
+        links = [f"https://x.com/alpha/status/{post(2)}", f"https://x.com/alpha/status/{post(30)}",
+                 f"https://x.com/other/status/{post(1)}", "https://x.com/alpha"]
+        return io.BytesIO(json.dumps({"results": [{"url": u} for u in links]}).encode())
+
+    lookups = edit.Lookups(str(key), str(tmp_path / "count.json"), opener)
+    found = job(x_accounts=[["alpha", "beta"]])
+    extra = edit.gather(found, {"queries": ["ignored", "also"], "pages": [], "sources": []},
+                        lookups)
+    assert len(asked) == 1 and "site%3Ax.com%2Falpha+OR+site%3Ax.com%2Fbeta" in asked[0]
+    assert [e["url"].split("/")[3] for e in extra] == ["alpha"]
+
+
+def test_a_headline_is_only_printed_in_the_readers_script():
+    assert morning.latin("Harbour bridge closed") and not morning.latin("新加坡居民资料疑遭访问")
+
+
+def test_the_tally_counts_sources_of_points_and_linked_messages():
+    import hub
+    conn = duckdb.connect()
+    migrate(conn)
+    config = {"groups": {"g": {"channels": [{"channel_id": -1, "name": "One", "username": "one"},
+                                            {"channel_id": -2, "name": "Two"}]}}}
+    conn.execute("INSERT INTO newsletters VALUES (?, ?, 5, 'daily', ?, '[]')",
+                 (f"{hubconfig.utcnow():%Y-%m-%d}-ochtend", hubconfig.utcnow(),
+                  '<a href="https://t.me/one/4">post</a>'))
+    found = hub.source_tally(conn, config, 7)
+    assert found["bulletins"] == 1
+    assert [(s["name"], s["bulletins"]) for s in found["sources"]] == [("One", 1), ("Two", 0)]

@@ -248,7 +248,7 @@ def chosen(path, key="2026-03-04-middag", at=NOW):
     return count
 
 
-def test_each_edition_is_sent_once_and_silently(path):
+def test_each_edition_is_sent_once_and_with_sound(path):
     seeded(path, ("-1001", BRIDGE + " https://example.org/b", 600))
     assert chosen(path) == 1
     conn = duckdb.connect(path)
@@ -264,7 +264,7 @@ def test_each_edition_is_sent_once_and_silently(path):
     assert (first["status"], again["status"]) == ("sent", "already_sent")
     assert again["text"] == first["text"] and again["points"][0]["what"] == "Edited sentence"
     (text, silent), = outbox.sent
-    assert silent and "<h2>Midday brief</h2>" in text and "<b>Edited sentence</b>" in text
+    assert not silent and "<h2>Midday brief</h2>" in text and "<b>Edited sentence</b>" in text
     assert '<a href="https://example.org/b">example.org</a>' in text
     assert "Wednesday 4 March" in text and "Investigate: Who pays" in text
     # The next edition starts where this one ended.
