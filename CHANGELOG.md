@@ -6,6 +6,12 @@ versioning.
 
 ## [Unreleased]
 
+### Daily note (opt-in)
+
+- After a bulletin has gone out, `scripts/daily_note.py` can keep the day's
+  editions in one Markdown note in a folder you name. No model is involved, and a
+  note that cannot be written never affects sending.
+
 ### Fixed morning layout (opt-in, `hub.morning.enabled`)
 
 - A sectioned Telegram HTML morning edition with every figure produced by code,

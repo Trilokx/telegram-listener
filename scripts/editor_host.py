@@ -278,6 +278,16 @@ def save(out: str, found: dict, failed_feeds: dict) -> None:
     (folder / f"{found['day']}.json").write_text(
         json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (folder / f"{found['day']}.html").write_text((found["text"] or "") + "\n", encoding="utf-8")
+    keep_note(out, found["day"][:10])
+
+
+def keep_note(out: str, day: str) -> None:
+    """The daily note is extra: the bulletin has gone out, whatever happens here."""
+    try:
+        import daily_note
+        daily_note.write(out, [day])
+    except Exception as exc:
+        print(f"daily note {day}: not written ({type(exc).__name__})", file=sys.stderr)
 
 
 def check_sentence(args, sentence: str, source: str) -> dict:

@@ -100,6 +100,25 @@ INTEL_API_TOKEN=... python3 scripts/search_news.py rate decision --dagen 7
 INTEL_API_TOKEN=... python3 scripts/search_news.py --van 2026-01-01 --tot 2026-01-31 outage
 ```
 
+## Daily note
+
+Optional. Put the absolute path of a folder, such as a Markdown vault, in the
+plain-text file `~/.local/state/telegram-listener/config/daily-note-dir` (next
+to the `--out` folder). After a bulletin has gone out,
+`scripts/daily_note.py` then keeps that day's editions in one note,
+`YYYY-MM-DD--daily--nieuwsbrieven.md`: per point a heading, a short line and a
+link. No model is involved and nothing is sent. Only the text between its own
+marker comments is replaced; your own text stays. Source text is stripped of
+links, tags and markup, and addresses of tracking parts. A note that cannot be
+written is reported on stderr and changes nothing about sending.
+
+```bash
+python3 scripts/daily_note.py                   # every day that still has copies
+python3 scripts/daily_note.py --dag 2026-01-31  # one day
+```
+
+Switch it off by removing the file.
+
 ## Fixed morning layout
 
 Off unless `hub.morning.enabled`. The morning edition then has a fixed Telegram
